@@ -156,6 +156,15 @@ function accrued(e, m) {
   const w = workDays(e, m);
   return { amount: salaryFor(e, m) * w.days / w.dim, full: salaryFor(e, m), days: w.days, dim: w.dim };
 }
+// Процент сотрудника: e.bonusPct (%), e.bonusBase ('point' — выручка его точки, 'all' — всех точек, 'manual' — сумма, введённая за месяц в e.bonusSums)
+function bonusFor(e, m) {
+  const pct = num(e.bonusPct);
+  if (!pct) return { pct: 0, base: '', sum: 0, amount: 0 };
+  const base = e.bonusBase || 'point', from = m + '-01', end = monthEnd(m);
+  const sum = base === 'manual' ? num((e.bonusSums || {})[m]) : rev(base === 'all' ? '' : e.pointId, from, end);
+  return { pct, base, sum, amount: Math.round(sum * pct / 100) };
+}
+const BONUS_BASES = { point: 'выручки его точки', all: 'выручки всех точек', manual: 'суммы, которую вводите вы' };
 function balanceAt(date, t) {
   let b = 0;
   for (const d of t.dates) { if (d > date) break; b = t.days[d].balance; }
@@ -535,7 +544,7 @@ function profitMonth(m) {
   const C = db.registers.filter(inM).reduce((a, r) => a + num(r.check), 0);
   const F = db.food.filter(x => inM(x) && x.employeeId !== BOSS).reduce((a, x) => a + num(x.amount), 0);
   const N = db.fines.filter(inM).reduce((a, x) => a + num(x.amount), 0);
-  const S = payrollEmps(m).reduce((a, e) => a + accrued(e, m).amount * frac, 0);
+  const S = payrollEmps(m).reduce((a, e) => a + accrued(e, m).amount * frac + bonusFor(e, m).amount, 0);
   const cats = catTotals(m), E = cats.reduce((a, x) => a + x[1], 0);
   const P = db.stock.filter(s => s.kind === 'in' && !s.fromCash && inM(s)).reduce((a, s) => a + num(s.amount), 0);
   return { R, C, F, N, S, E, P, cats, isCur, profit: R - C + F + N - S - E - P };
@@ -895,13 +904,13 @@ function viewPay() {
       (hasRecs(e) || (!e.archived && workDays(e, m).days > 0)))
     .sort((a, b) => pointName(a.pointId).localeCompare(pointName(b.pointId), 'ru') || byName(a, b));
 
-  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0;
+  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0;
   let lastPoint = null;
   const cards = emps.map(e => {
     const fl = foodM.filter(f => f.employeeId === e.id), al = advM.filter(a => a.employeeId === e.id), nl = fineM.filter(x => x.employeeId === e.id);
-    const ac = accrued(e, m), s = Math.round(ac.amount), f = sum(fl, 'amount'), a = sum(al, 'amount'), fn = sum(nl, 'amount'), pay = s - f - a - fn;
+    const ac = accrued(e, m), bn = bonusFor(e, m), s = Math.round(ac.amount), f = sum(fl, 'amount'), a = sum(al, 'amount'), fn = sum(nl, 'amount'), pay = s + bn.amount - f - a - fn;
     const paid = e.paid && e.paid[m];
-    tS += s; tF += f; tA += a; tN += fn; if (paid) tP += num(paid.amount);
+    tS += s; tF += f; tA += a; tN += fn; tB += bn.amount; if (paid) tP += num(paid.amount);
     const hist = [...fl.map(x => ({ d: x.date, t: 'Питание', v: x.amount })), ...al.map(x => ({ d: x.date, t: 'Аванс', v: x.amount })), ...nl.map(x => ({ d: x.date, t: 'Штраф' + (x.note ? ': ' + x.note : ''), v: x.amount }))]
       .sort((p, q) => p.d.localeCompare(q.d));
     const head = pf === 'all' && lastPoint !== e.pointId ? `<div class="group">${esc(pointName(e.pointId))}</div>` : '';
@@ -911,10 +920,13 @@ function viewPay() {
         <span class="topay">${paid ? `<small class="paidlbl">✓ выдано</small><b>${money(paid.amount)}</b>` : `<small>к выдаче</small><b class="${pay < 0 ? 'neg' : ''}">${money(pay)}</b>`}</span></summary>
       <div class="kv">
         <div class="stat"><small>Зарплата</small><b>${money(s)}</b></div>
+        ${bn.pct ? `<div class="stat"><small>Процент ${bn.pct}%</small><b>${money(bn.amount)}</b></div>` : ''}
         <div class="stat"><small>Питание</small><b>${money(f)}</b></div>
         <div class="stat"><small>Аванс</small><b>${money(a)}</b></div>
         ${fn ? `<div class="stat"><small>Штраф</small><b>${money(fn)}</b></div>` : ""}
       </div>
+      ${bn.pct ? `<p class="sub" style="margin-top:6px">Процент: ${bn.pct}% от ${BONUS_BASES[bn.base]} (${money(bn.sum)})${m === today().slice(0, 7) ? ' · месяц ещё идёт, сумма предварительная' : ''}</p>
+        ${bn.base === 'manual' && !VIEWER ? `<button class="wide" style="margin-top:6px" data-act="bonusSum" data-id="${e.id}">Ввести сумму для процента</button>` : ''}` : ''}
       ${ac.days < ac.dim ? `<p class="sub" style="margin-top:6px">Отработано ${ac.days} из ${ac.dim} дн. · оклад ${money(ac.full)}</p>` : ''}
       ${paid ? `<p class="status ok">Выдано ${money(paid.amount)} · ${fmtShort(paid.date)}${paid.fromCash ? ' · из налички' : ''}${Math.round(num(paid.amount)) !== pay ? ` · по расчёту ${money(pay)}` : ''}</p>` : ''}
       ${VIEWER ? '' : `<button class="wide ${paid ? '' : 'primary'}" style="margin-top:10px" data-act="paySheet" data-id="${e.id}">${paid ? 'Изменить выдачу' : 'Отметить выдачу'}</button>`}
@@ -934,8 +946,9 @@ function viewPay() {
       <div class="stat"><small>Зарплаты</small><b>${money(tS)}</b></div>
       <div class="stat"><small>Питание</small><b>${money(tF)}</b></div>
       <div class="stat"><small>Аванс</small><b>${money(tA)}</b></div>
+      ${tB ? `<div class="stat"><small>Проценты</small><b>${money(tB)}</b></div>` : ""}
       ${tN ? `<div class="stat"><small>Штрафы</small><b>${money(tN)}</b></div>` : ""}
-      <div class="stat"><small>Всего к выдаче</small><b>${money(tS - tF - tA - tN)}</b></div>
+      <div class="stat"><small>Всего к выдаче</small><b>${money(tS + tB - tF - tA - tN)}</b></div>
       <div class="stat"><small>Уже выдано</small><b>${money(tP)}</b></div>
       <div class="stat"><small>Выдано сотрудникам</small><b>${emps.filter(e => e.paid && e.paid[m]).length} из ${emps.length}</b></div>
     </div>
@@ -1330,6 +1343,8 @@ function empSheet(e) {
       { name: 'pointId', label: 'Точка', type: 'select', options: sortedPoints().map(p => ({ v: p.id, t: p.name })), value: e.pointId },
       { name: 'salary', label: 'Зарплата в месяц', type: 'number', value: isNew ? '' : salaryFor(e, today().slice(0, 7)) },
       ...(isNew ? [] : [{ name: 'salaryFrom', label: 'Если меняете зарплату — с какого месяца (прошлые месяцы не изменятся)', type: 'month', value: today().slice(0, 7) }]),
+      { name: 'bonusPct', label: 'Процент в конце месяца, % (если нет — оставьте пустым)', type: 'number', value: e.bonusPct || '' },
+      { name: 'bonusBase', label: 'Процент считается от', type: 'select', options: Object.entries(BONUS_BASES).map(([v, t]) => ({ v, t })), value: e.bonusBase || 'point' },
       { name: 'hired', label: 'Начал работать (необязательно)', type: 'date', value: e.hired },
       ...(isNew ? [] : [
         { name: 'fired', label: 'Последний рабочий день (если уволен)', type: 'date', value: e.fired },
@@ -1353,7 +1368,7 @@ function empSheet(e) {
         }
       }
       if (v.hired && v.fired && v.fired < v.hired) { toast('Дата увольнения раньше даты начала'); return false; }
-      Object.assign(e, { name: v.name, position: v.position, pointId: v.pointId, hired: v.hired || '', fired: v.fired || '', archived: !!v.archived });
+      Object.assign(e, { name: v.name, position: v.position, pointId: v.pointId, hired: v.hired || '', fired: v.fired || '', archived: !!v.archived, bonusPct: Math.max(0, num(v.bonusPct)), bonusBase: v.bonusBase || 'point' });
       e.salary = salaryFor(e, '9999-12');
       if (isNew) { e.id = uid(); db.employees.push(e); }
       stamp(e); toast('Сохранено');
@@ -1486,7 +1501,7 @@ const actions = {
   paySheet: t => {
     const e = emp(t.dataset.id); if (!e) return;
     const m = ui.month, cur = e.paid && e.paid[m], inM = x => x.date.startsWith(m) && x.employeeId === e.id;
-    const calc = Math.round(accrued(e, m).amount) - sum(db.food.filter(inM), 'amount') - sum(db.advances.filter(inM), 'amount') - sum(db.fines.filter(inM), 'amount');
+    const calc = Math.round(accrued(e, m).amount) + bonusFor(e, m).amount - sum(db.food.filter(inM), 'amount') - sum(db.advances.filter(inM), 'amount') - sum(db.fines.filter(inM), 'amount');
     const defDate = today().startsWith(m) ? today() : (today() > m ? addDays(addMonths(m, 1) + '-01', -1) : m + '-01');
     openSheet({
       title: 'Выдача · ' + e.name + ' · ' + fmtMonth(m).toLowerCase(),
@@ -1504,6 +1519,22 @@ const actions = {
       },
       onDelete: cur ? () => { const p = Object.assign({}, e.paid); delete p[m]; e.paid = p; stamp(e); } : null,
       deleteConfirm: 'Отменить отметку о выдаче?',
+    });
+  },
+  bonusSum: t => {
+    const e = emp(t.dataset.id); if (!e) return;
+    const m = ui.month;
+    openSheet({
+      title: 'Сумма для процента · ' + e.name + ' · ' + fmtMonth(m).toLowerCase(),
+      fields: [
+        { type: 'note', label: 'Процент сотрудника: ' + num(e.bonusPct) + '%. Введите сумму, от которой он считается за этот месяц.' },
+        { name: 'sum', label: 'Сумма', type: 'number', value: (e.bonusSums || {})[m] },
+      ],
+      onSave: v => {
+        if (num(v.sum) < 0) { toast('Сумма не может быть меньше нуля'); return false; }
+        e.bonusSums = Object.assign({}, e.bonusSums, { [m]: num(v.sum) });
+        stamp(e); toast('Сохранено');
+      },
     });
   },
   openPhoto: t => openPhoto(t.dataset.id),
@@ -1536,7 +1567,7 @@ const actions = {
   },
 };
 // Действия, которые меняют данные — у начальника недоступны
-const EDIT_ACTS = new Set(['editFood', 'editAdv', 'editCash', 'addPoint', 'editPoint', 'addEmp', 'editEmp', 'wipe', 'export', 'delPhoto', 'paySheet', 'restore', 'exportPhotos', 'addProduct', 'editProduct', 'editStock', 'wcount', 'pcount', 'addCat', 'editCat', 'markClosed', 'editFine', 'resetPw', 'changePw', 'payRent']);
+const EDIT_ACTS = new Set(['editFood', 'editAdv', 'editCash', 'addPoint', 'editPoint', 'addEmp', 'editEmp', 'wipe', 'export', 'delPhoto', 'paySheet', 'restore', 'exportPhotos', 'addProduct', 'editProduct', 'editStock', 'wcount', 'pcount', 'addCat', 'editCat', 'markClosed', 'editFine', 'resetPw', 'changePw', 'payRent', 'bonusSum']);
 
 const changes = {
   point: t => { ui.pointId = t.value; saveUi(); render(); },
@@ -1834,23 +1865,23 @@ function monthSheets(m) {
 
   // Зарплата
   const foodM = db.food.filter(inM), advM = db.advances.filter(inM), fineM = db.fines.filter(inM);
-  const pay = { name: 'Зарплата', cols: [18, 20, 16, 11, 9, 12, 11, 11, 11, 12, 12, 12], bold: new Set(),
-    rows: [['Точка', 'Сотрудник', 'Должность', 'Оклад', 'Дней', 'Начислено', 'Питание', 'Аванс', 'Штраф', 'К выдаче', 'Выдано', 'Дата выдачи']] };
-  const pt = [0, 0, 0, 0, 0, 0];
+  const pay = { name: 'Зарплата', cols: [18, 20, 16, 11, 9, 12, 12, 11, 11, 11, 12, 12, 12], bold: new Set(),
+    rows: [['Точка', 'Сотрудник', 'Должность', 'Оклад', 'Дней', 'Начислено', 'Процент', 'Питание', 'Аванс', 'Штраф', 'К выдаче', 'Выдано', 'Дата выдачи']] };
+  const pt = [0, 0, 0, 0, 0, 0, 0];
   db.employees.filter(e => foodM.some(f => f.employeeId === e.id) || advM.some(a => a.employeeId === e.id) || fineM.some(x => x.employeeId === e.id) || (e.paid && e.paid[m]) || (!e.archived && workDays(e, m).days > 0))
     .sort((a, b) => pointName(a.pointId).localeCompare(pointName(b.pointId), 'ru') || byName(a, b))
     .forEach(e => {
-      const ac = accrued(e, m), s = Math.round(ac.amount), f = sum(foodM.filter(r => r.employeeId === e.id), 'amount'), a = sum(advM.filter(r => r.employeeId === e.id), 'amount'), fn = sum(fineM.filter(r => r.employeeId === e.id), 'amount');
+      const ac = accrued(e, m), bn = bonusFor(e, m).amount, s = Math.round(ac.amount), f = sum(foodM.filter(r => r.employeeId === e.id), 'amount'), a = sum(advM.filter(r => r.employeeId === e.id), 'amount'), fn = sum(fineM.filter(r => r.employeeId === e.id), 'amount');
       const pd = e.paid && e.paid[m];
-      pt[0] += s; pt[1] += f; pt[2] += a; pt[3] += fn; pt[4] += s - f - a - fn; pt[5] += pd ? num(pd.amount) : 0;
-      pay.rows.push([pointName(e.pointId), e.name + (e.archived ? ' (уволен)' : ''), e.position || '', ac.full, ac.days + '/' + ac.dim, s, f, a, fn, s - f - a - fn, pd ? num(pd.amount) : '', pd ? D(pd.date) : '']);
+      pt[0] += s; pt[1] += bn; pt[2] += f; pt[3] += a; pt[4] += fn; pt[5] += s + bn - f - a - fn; pt[6] += pd ? num(pd.amount) : 0;
+      pay.rows.push([pointName(e.pointId), e.name + (e.archived ? ' (уволен)' : ''), e.position || '', ac.full, ac.days + '/' + ac.dim, s, bn || '', f, a, fn, s + bn - f - a - fn, pd ? num(pd.amount) : '', pd ? D(pd.date) : '']);
     });
-  pay.bold.add(pay.rows.length); pay.rows.push(['Итого', '', '', '', '', pt[0], pt[1], pt[2], pt[3], pt[4], pt[5]]);
+  pay.bold.add(pay.rows.length); pay.rows.push(['Итого', '', '', '', '', pt[0], pt[1], pt[2], pt[3], pt[4], pt[5], pt[6]]);
   const boss = foodM.filter(f => f.employeeId === BOSS);
   if (boss.length) {
     pay.rows.push([]);
     const bp = {}; boss.forEach(f => bp[f.pointId] = (bp[f.pointId] || 0) + num(f.amount));
-    Object.entries(bp).forEach(([p, v]) => pay.rows.push([pointName(p), BOSS_NAME, 'в зарплату не входит', '', '', '', v]));
+    Object.entries(bp).forEach(([p, v]) => pay.rows.push([pointName(p), BOSS_NAME, 'в зарплату не входит', '', '', '', '', v]));
   }
 
   // Расходы по категориям
