@@ -2,7 +2,7 @@
 /* ================= Данные ================= */
 const VIEWER = !!window.VIEWER;   // режим начальника: только просмотр
 const KEY = VIEWER ? 'buh.view.v1' : 'buh.v1', UIKEY = VIEWER ? 'buh.view.ui' : 'buh.ui';
-const COLS = ['points', 'employees', 'registers', 'food', 'advances', 'cash', 'photos', 'products', 'stock', 'cats', 'fines'];
+const COLS = ['points', 'employees', 'registers', 'food', 'advances', 'cash', 'photos', 'products', 'stock', 'cats', 'fines', 'reminders'];
 const BOSS = '__boss', BOSS_NAME = 'Знакомые начальника';
 
 const $ = s => document.querySelector(s);
@@ -28,7 +28,7 @@ const fmtShort = s => s.slice(8, 10) + '.' + s.slice(5, 7);
 const fmtMonth = m => { const [y, mm] = m.split('-').map(Number); return MONTHS[mm - 1] + ' ' + y; };
 
 // deleted — пометки об удалении для синхронизации; sync — что уже отправлено/получено
-function emptyDb() { return { version: 2, points: [], employees: [], registers: [], food: [], advances: [], cash: [], photos: [], products: [], stock: [], cats: [], fines: [], deleted: [], lastBackup: 0, sync: { lastPush: 0, pull: {} } }; }
+function emptyDb() { return { version: 2, points: [], employees: [], registers: [], food: [], advances: [], cash: [], photos: [], products: [], stock: [], cats: [], fines: [], reminders: [], deleted: [], lastBackup: 0, sync: { lastPush: 0, pull: {} } }; }
 function normalizeDb(d) {
   d = Object.assign(emptyDb(), d);
   if (!d.sync || typeof d.sync !== 'object') d.sync = { lastPush: 0, pull: {} };
@@ -255,7 +255,7 @@ function dayNav() {
 function topBar() {
   if (ui.tab === 'day') {
     if (!db.points.length) return '<h1>Касса кафе</h1>';
-    return pointSelect(ui.pointId, false, 'point') + dayNav();
+    return `<div class="toprow">${pointSelect(ui.pointId, false, 'point')}<button class="iconbtn" data-act="search" aria-label="Поиск">🔍</button></div>` + dayNav();
   }
   if (ui.tab === 'cash') return '<h1>Общая наличка</h1>' + dayNav();
   if (ui.tab === 'stock') return '<h1>Склад</h1>' + dayNav();
@@ -302,6 +302,45 @@ function cashLine(c) {
   return parts.join(' · ') || '0';
 }
 
+// Ближайший прошлый день (до 14 дней назад), в котором по точке есть записи — для кнопки «Как вчера»
+function lastDayWith(list, d, pid) {
+  for (let i = 1; i <= 14; i++) { const p = addDays(d, -i); if (list.some(x => x.date === p && x.pointId === pid)) return p; }
+  return '';
+}
+const copyableExp = c => num(c.expense) > 0 && !c.stockId && !c.rentFor;
+function lastCashDay(d) {
+  for (let i = 1; i <= 14; i++) { const p = addDays(d, -i); if (db.cash.some(c => c.date === p && copyableExp(c))) return p; }
+  return '';
+}
+// Блок «Наличка за этот день» на вкладке «День»
+function dayCashCard(d, t) {
+  const x = t.days[d], bal = balanceAt(d, t);
+  const exps = db.cash.filter(c => c.date === d && num(c.expense) > 0);
+  const inc = x ? x.cash + x.added : 0, adv = x ? x.advance : 0, exp = x ? x.expense : 0;
+  const prev = !VIEWER && !db.cash.some(c => c.date === d && copyableExp(c)) ? lastCashDay(d) : '';
+  return `<section class="card"><h2>Наличка за этот день <span class="muted" style="text-transform:none;letter-spacing:0">общая на все точки</span></h2>
+    <div class="big" style="margin-top:0"><span class="muted">Остаток на конец дня</span><b class="${bal < 0 ? 'neg' : ''}">${money(bal)}</b></div>
+    <div class="stats" style="margin-top:10px">
+      <div class="stat"><small>Приход за день</small><b>${money(inc)}</b></div>
+      <div class="stat"><small>Расход за день</small><b>${money(exp)}</b></div>
+      <div class="stat"><small>Авансы (из налички)</small><b>${money(adv)}</b></div>
+    </div>
+    ${exps.map(c => `<button class="item" ${VIEWER ? '' : `data-act="editCash" data-id="${c.id}"`}><span>${esc(c.note || catName(c.catId) || 'Расход')}${c.note && catName(c.catId) ? `<span class="sub">${esc(catName(c.catId))}</span>` : ''}</span><span class="num">− ${money(c.expense)}</span></button>`).join('')}
+    ${VIEWER ? '' : `<div class="grid2" style="margin-top:10px"><button class="primary" data-act="addExpense">+ Расход</button><button class="sec" data-act="reconcile">Сверить кассу</button></div>
+      ${prev ? `<button class="sec wide" style="margin-top:8px" data-act="copyCash" data-from="${prev}">📋 Расходы как ${prev === addDays(d, -1) ? 'вчера' : 'в ' + fmtShort(prev)} (${db.cash.filter(c => c.date === prev && copyableExp(c)).length})</button>` : ''}`}
+    <button class="item linkcard" style="margin-top:6px" data-act="tab" data-tab="cash"><span>Вся наличка и итоги месяца</span><span class="num">›</span></button>
+  </section>`;
+}
+// Напоминания: показываем те, срок которых наступил
+const dueReminders = () => VIEWER ? [] : db.reminders.filter(r => !r.done && r.date && r.date <= today()).sort((a, b) => a.date.localeCompare(b.date));
+function reminderBanner() {
+  const list = dueReminders();
+  if (!list.length) return '';
+  return `<section class="card status warn missing"><b>Напоминания (${list.length})</b>
+    ${list.map(r => `<div class="mrow"><span>${esc(r.text)}<span class="sub">${r.date < today() ? 'с ' + fmtShort(r.date) : 'сегодня'}${r.repeat === 'weekly' ? ' · каждую неделю' : r.repeat === 'monthly' ? ' · каждый месяц' : ''}</span></span>
+      <span><button data-act="remDone" data-id="${r.id}">Сделано</button><button data-act="remLater" data-id="${r.id}">Завтра</button></span></div>`).join('')}</section>`;
+}
+
 function viewDay() {
   if (!db.points.length) return emptyState();
   const pid = ui.pointId, d = ui.date;
@@ -316,23 +355,30 @@ function viewDay() {
   const val = v => v === '' || v == null ? '' : v;
   const t = cashTimeline();
 
-  return `${backupBanner()}${missingBanner()}${reg && reg.closed ? '<p class="status muted">Отмечено как выходной. Внесите кассу, если точка работала.</p>' : ''}
+  const foodSel = foodPeople.some(o => o.v === ui.foodWho) ? ui.foodWho : foodPeople[0]?.v;
+  const prevFood = !VIEWER && !foods.length ? lastDayWith(db.food, d, pid) : '';
+  return `${backupBanner()}${missingBanner()}${reminderBanner()}${reg && reg.closed ? '<p class="status muted">Отмечено как выходной. Внесите кассу, если точка работала.</p>' : ''}
   <section class="card"><h2>Касса</h2>
     ${VIEWER ? `<div class="stats">
       <div class="stat"><small>Счёт кассы</small><b>${money(num(reg?.register))}</b></div>
-      <div class="stat"><small>Чек (на зарплату)</small><b>${money(num(reg?.check))}</b></div></div>` : `<div class="grid2">
+      <div class="stat"><small>Чек (на зарплату)</small><b>${money(num(reg?.check))}</b></div></div>
+      ${reg && reg.note ? `<p class="status muted">📝 ${esc(reg.note)}</p>` : ''}` : `<div class="grid2">
       <label class="fld"><span>Счёт кассы</span><input inputmode="decimal" data-reg="register" value="${val(reg?.register)}" placeholder="0"></label>
       <label class="fld"><span>Чек (на зарплату)</span><input inputmode="decimal" data-reg="check" value="${val(reg?.check)}" placeholder="0"></label>
-    </div>`}
+    </div>
+    <label class="fld" style="display:block;margin-top:8px"><span>Заметка к дню (видит и начальник)</span><input data-reg="note" value="${esc(reg?.note || '')}" placeholder="Например: была проверка, сломалась печь" autocomplete="off"></label>`}
     ${regSum(d, pid)}
   </section>
 
   <section class="card"><h2>Чек — кто ел <span class="badge">${foods.length}</span></h2>
-    ${foods.map(f => `<button class="item" data-act="editFood" data-id="${f.id}"><span>${esc(empName(f.employeeId))}</span><span class="num">${money(f.amount)}</span></button>`).join('')}
-    ${VIEWER ? (foods.length ? '' : '<p class="sub">Никого</p>') : `<form class="quick" data-form="food">
-      <select name="who" aria-label="Кто">${opts(foodPeople, foodPeople.some(o => o.v === ui.foodWho) ? ui.foodWho : foodPeople[0]?.v)}</select>
-      <input name="amount" inputmode="decimal" placeholder="Сумма" aria-label="Сумма" autocomplete="off">
-      <button class="primary" aria-label="Добавить">+</button>
+    ${foods.map(f => `<button class="item" data-act="editFood" data-id="${f.id}"><span>${esc(empName(f.employeeId))}${f.note ? `<span class="sub">${esc(f.note)}</span>` : ''}</span><span class="num">${money(f.amount)}</span></button>`).join('')}
+    ${VIEWER ? (foods.length ? '' : '<p class="sub">Никого</p>') : `${prevFood ? `<button class="sec wide" style="margin-top:8px" data-act="copyFood" data-from="${prevFood}">📋 Как ${prevFood === addDays(d, -1) ? 'вчера' : 'в ' + fmtShort(prevFood)} (${db.food.filter(f => f.date === prevFood && f.pointId === pid).length} чел.)</button>` : ''}<form class="stack" data-form="food" style="margin-top:10px">
+      <div class="quick" style="margin-top:0">
+        <select name="who" aria-label="Кто">${opts(foodPeople, foodSel)}</select>
+        <input name="amount" inputmode="decimal" placeholder="Сумма" aria-label="Сумма" autocomplete="off">
+        <button class="primary" aria-label="Добавить">+</button>
+      </div>
+      <input name="note" placeholder="Кто именно / комментарий" autocomplete="off" aria-label="Комментарий" ${foodSel === BOSS ? '' : 'hidden'}>
     </form>`}
     ${splitInfo(d, pid)}
   </section>
@@ -359,9 +405,7 @@ function viewDay() {
     <p class="sub" style="margin-top:6px">Вычитается из зарплаты. Общую наличку не меняет.</p>
   </section>
 
-  <button class="card item linkcard" data-act="tab" data-tab="cash">
-    <span>Общая наличка на конец дня<span class="sub">Ввод налички — во вкладке «Наличка»</span></span>
-    <span class="num">${money(balanceAt(d, t))} ›</span></button>
+  ${dayCashCard(d, t)}
 
   <section class="card"><h2>Фото за день <span class="badge">${dayPhotos.length}</span></h2>
     ${dayPhotos.length ? photoGrid(dayPhotos) : `<p class="sub">${VIEWER ? 'Фото нет' : 'Чек-листы, накладные и всё, что нужно сохранить за этот день'}</p>`}
@@ -403,12 +447,15 @@ function cashMonth(t, m, issues) {
   const end = before + inc - exp - adv - sal;
   const mdates = [...new Set([...t.dates, ...Object.keys(issues)])].filter(d => d.startsWith(m)).sort().reverse();
 
-  let summary = `<section class="card"><h2>Итог за ${fmtMonth(m).toLowerCase()}</h2>
+  const rentCat = db.cats.find(c => c.name.trim().toLowerCase() === 'аренда');
+  const rentSum = rentCat ? db.cash.filter(c => c.date.startsWith(m) && c.catId === rentCat.id).reduce((a, c) => a + num(c.expense), 0) : 0;
+  let summary = `<section class="card"><h2>Деньги в кассе за ${fmtMonth(m).toLowerCase()}</h2>
     <div class="stats">
       <div class="stat"><small>На начало</small><b>${money(before)}</b></div>
       <div class="stat"><small>Приход</small><b>${money(inc)}</b></div>
       <div class="stat"><small>Расход</small><b>${money(exp)}</b></div>
-      <div class="stat"><small>Аванс</small><b>${money(adv)}</b></div>
+      ${rentSum ? `<div class="stat"><small>в т.ч. аренда</small><b>${money(rentSum)}</b></div>` : ''}
+      <div class="stat"><small>Выдано авансов</small><b>${money(adv)}</b></div>
       ${sal ? `<div class="stat"><small>Зарплата</small><b>${money(sal)}</b></div>` : ''}
     </div>
     <div class="big"><span class="muted">Остаток на конец</span><b class="${end < 0 ? 'neg' : ''}">${money(end)}</b></div></section>`;
@@ -717,27 +764,27 @@ function viewStock() {
   const rests = prods.map(p => ({ p, rest: whLedger(p.id, d).rest }));
   const restCard = `<section class="card"><h2>Остаток на складе <span class="muted">на ${fmtShort(d)}</span></h2>
     ${rests.map(({ p, rest }) => { const low = rest < 0 ? 'bad' : num(p.minQty) && rest <= num(p.minQty) ? 'warn' : '';
-      return `<div class="item"><span>${esc(p.name)}${low ? ` <span class="badge ${low}">${rest < 0 ? 'меньше нуля' : 'мало'}</span>` : ''}</span><span class="num">${qtyStr(rest, p.id)}</span></div>`; }).join('')}
+      return `<div class="item"><span>${esc(p.name)}${low ? ` <span class="badge ${low}">${rest < 0 ? 'меньше нуля' : 'мало'}</span>` : ''}</span><span class="num ${rest <= 0 ? 'neg' : low === 'warn' ? 'lowq' : ''}">${qtyStr(rest, p.id)}</span></div>`; }).join('')}
   </section>`;
 
   const pOpts = opts(prods.map(p => ({ v: p.id, t: p.name + ' (' + p.unit + ')' })), ui.stockProd);
   const forms = VIEWER ? '' : `<section class="card"><h2>Записать</h2>
     <form data-form="stockOut" class="stack">
-      <span class="fld"><span>Выдать на точку</span></span>
+      <span class="fld lbl-out"><span>Выдать на точку</span></span>
       <div class="grid2"><select name="point" aria-label="Точка">${opts(sortedPoints().map(p => ({ v: p.id, t: p.name })), ui.stockPoint)}</select>
         <select name="prod" aria-label="Продукт">${pOpts}</select></div>
       <div class="quick" style="margin-top:0"><input name="qty" inputmode="decimal" placeholder="Сколько" autocomplete="off" aria-label="Сколько">
-        <button class="primary" style="flex:0 0 auto;font-size:16px;padding:0 16px">Выдать</button></div>
+        <button class="out" style="flex:0 0 auto;font-size:16px;padding:0 16px">Выдать</button></div>
     </form>
     <form data-form="stockIn" class="stack" style="margin-top:14px">
-      <span class="fld"><span>Приход на склад</span></span>
+      <span class="fld lbl-in"><span>Приход на склад</span></span>
       <select name="prod" aria-label="Продукт">${pOpts}</select>
       <div class="grid2"><input name="qty" inputmode="decimal" placeholder="Сколько" autocomplete="off" aria-label="Сколько">
         <input name="amount" inputmode="decimal" placeholder="Сумма (необяз.)" autocomplete="off" aria-label="Сумма"></div>
       <label class="chk"><input type="checkbox" name="fromCash" checked><span>Оплачено из налички (уйдёт в расход «Продукты»)</span></label>
       <button class="primary">Приход</button>
     </form>
-    <div class="grid2" style="margin-top:14px"><button data-act="wcount">Пересчёт склада</button><button data-act="pcount">Пересчёт на точке</button></div>
+    <div class="grid2" style="margin-top:14px"><button class="sec" data-act="wcount">Пересчёт склада</button><button class="sec" data-act="pcount">Пересчёт на точке</button></div>
   </section>`;
 
   const moves = db.stock.filter(s => s.date === d).sort(stockSort);
@@ -899,13 +946,14 @@ function viewPay() {
       (hasRecs(e) || (!e.archived && workDays(e, m).days > 0)))
     .sort((a, b) => pointName(a.pointId).localeCompare(pointName(b.pointId), 'ru') || byName(a, b));
 
-  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0;
+  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0, tPay = 0, tDebt = 0;
   let lastPoint = null;
   const cards = emps.map(e => {
     const fl = foodM.filter(f => f.employeeId === e.id), al = advM.filter(a => a.employeeId === e.id), nl = fineM.filter(x => x.employeeId === e.id);
     const ac = accrued(e, m), bn = bonusFor(e, m), s = Math.round(ac.amount), f = sum(fl, 'amount'), a = sum(al, 'amount'), fn = sum(nl, 'amount'), pay = s + bn.amount - f - a - fn;
     const paid = e.paid && e.paid[m];
     tS += s; tF += f; tA += a; tN += fn; tB += bn.amount; if (paid) tP += num(paid.amount);
+    if (pay > 0) tPay += pay; else tDebt -= pay;
     const hist = [...fl.map(x => ({ d: x.date, t: 'Питание', v: x.amount })), ...al.map(x => ({ d: x.date, t: 'Аванс', v: x.amount })), ...nl.map(x => ({ d: x.date, t: 'Штраф' + (x.note ? ': ' + x.note : ''), v: x.amount }))]
       .sort((p, q) => p.d.localeCompare(q.d));
     const head = pf === 'all' && lastPoint !== e.pointId ? `<div class="group">${esc(pointName(e.pointId))}</div>` : '';
@@ -929,21 +977,21 @@ function viewPay() {
   }).join('');
 
   const boss = foodM.filter(f => f.employeeId === BOSS && (pf === 'all' || f.pointId === pf));
-  const bossByPoint = {};
-  boss.forEach(f => bossByPoint[f.pointId] = (bossByPoint[f.pointId] || 0) + num(f.amount));
   const bossCard = boss.length ? `<section class="card"><h2>${BOSS_NAME} <span class="num">${money(sum(boss, 'amount'))}</span></h2>
-    ${Object.entries(bossByPoint).map(([p, v]) => `<div class="item"><span>${esc(pointName(p))}</span><span class="num">${money(v)}</span></div>`).join('')}
+    ${[...boss].sort((a, b) => a.date.localeCompare(b.date)).map(f => `<div class="item"><span>${fmtShort(f.date)} · ${esc(pointName(f.pointId))}${f.note ? `<span class="sub">${esc(f.note)}</span>` : ''}</span><span class="num">${money(f.amount)}</span></div>`).join('')}
     <p class="sub" style="margin-top:6px">В зарплату не входит</p></section>` : '';
 
-  return `<section class="card"><h2>Итого за ${fmtMonth(m).toLowerCase()}</h2>
+  return `<section class="card"><h2>Расчёт с сотрудниками за ${fmtMonth(m).toLowerCase()}</h2>
     <div class="stats">
       <div class="stat"><small>Зарплаты</small><b>${money(tS)}</b></div>
       <div class="stat"><small>Питание</small><b>${money(tF)}</b></div>
       <div class="stat"><small>Аванс</small><b>${money(tA)}</b></div>
       ${tB ? `<div class="stat"><small>Премии</small><b>${money(tB)}</b></div>` : ""}
       ${tN ? `<div class="stat"><small>Штрафы</small><b>${money(tN)}</b></div>` : ""}
-      <div class="stat"><small>Всего к выдаче</small><b>${money(tS + tB - tF - tA - tN)}</b></div>
+      <div class="stat"><small>Всего к выдаче</small><b>${money(tPay)}</b></div>
       <div class="stat"><small>Уже выдано</small><b>${money(tP)}</b></div>
+      <div class="stat"><small>Осталось выдать</small><b>${money(Math.max(0, tPay - tP))}</b></div>
+      ${tDebt ? `<div class="stat"><small>Должны кафе</small><b class="neg">${money(tDebt)}</b></div>` : ''}
       <div class="stat"><small>Выдано сотрудникам</small><b>${emps.filter(e => e.paid && e.paid[m]).length} из ${emps.length}</b></div>
     </div>
     <button class="wide" style="margin-top:10px" data-act="exportXlsx" data-month="${m}">📊 Скачать Excel за ${fmtMonth(m).toLowerCase()}</button></section>` +
@@ -967,6 +1015,7 @@ function viewMore() {
     <p class="sub" style="margin:6px 0 10px">Режим просмотра: данные обновляются сами, когда бухгалтер их вносит.</p>
     <button class="wide" data-act="logout">Выйти</button>
   </section>
+  ${styleCard()}
   ${xlsCard()}
   <section class="card"><h2>Точки и сотрудники</h2>
     ${pts.map(p => `<div class="group">${esc(p.name)}</div>` + (pointEmps(p.id).map(e => `<div class="item"><span>${esc(e.name)}<span class="sub">${esc(e.position || '—')}</span></span><span class="num">${money(e.salary)}</span></div>`).join('') || '<p class="sub">Нет сотрудников</p>')).join('') || '<p class="sub">Пока нет точек</p>'}
@@ -974,6 +1023,8 @@ function viewMore() {
 
   return `
   ${cloudCard()}
+  ${remindersCard()}
+  ${styleCard()}
   <section class="card"><h2>Точки (кафе)</h2>
     ${pts.map(p => `<button class="item" data-act="editPoint" data-id="${p.id}"><span>${esc(p.name)}</span><span class="sub">${pointEmps(p.id).length} сотр.</span></button>`).join('') || '<p class="sub">Пока нет точек</p>'}
     <button class="primary wide" style="margin-top:10px" data-act="addPoint">+ Добавить точку</button>
@@ -1315,15 +1366,94 @@ function amountSheet(kind, rec) {
     fields: [
       { name: 'who', label: isFood ? 'Кто' : 'Кому', type: 'select', options: peopleOpts(rec.pointId, isFood, rec.employeeId), value: rec.employeeId },
       { name: 'amount', label: 'Сумма', type: 'number', value: rec.amount },
+      ...(isFood ? [{ name: 'note', label: 'Кто именно / комментарий (необязательно)', value: rec.note }] : []),
       { name: 'date', label: 'Дата', type: 'date', value: rec.date },
     ],
     onSave: v => {
       if (num(v.amount) <= 0) { toast('Введите сумму'); return false; }
-      rec.employeeId = v.who; rec.amount = num(v.amount); if (v.date) rec.date = v.date; stamp(rec);
+      rec.employeeId = v.who; rec.amount = num(v.amount); if (v.date) rec.date = v.date; if (isFood) rec.note = v.note; stamp(rec);
     },
     onDelete: () => removeRec(isFood ? 'food' : 'advances', rec),
   });
 }
+
+/* ---------- Поиск ---------- */
+function searchHtml(raw) {
+  const q = raw.trim().toLowerCase();
+  if (!q) return '<p class="sub">Ищет по налички, питанию, авансам, штрафам и заметкам к дню</p>';
+  const digits = q.replace(/\s/g, '').replace(',', '.');
+  const isNum = /^\d+(\.\d+)?$/.test(digits);
+  const hit = (text, amounts) => String(text || '').toLowerCase().includes(q) || (isNum && amounts.some(a => a && String(a).includes(digits)));
+  const res = [];
+  const pn = id => id ? esc(pointName(id)) : '';
+  db.cash.forEach(c => { if (hit([c.note, catName(c.catId)].join(' '), [c.cash, c.added, c.expense]))
+    res.push({ d: c.date, tab: 'cash', t: esc(c.note || catName(c.catId) || 'Наличка'), s: 'Наличка' + (catName(c.catId) && c.note ? ' · ' + esc(catName(c.catId)) : ''), v: cashLine(c) }); });
+  [['food', 'Питание', db.food], ['advances', 'Аванс', db.advances], ['fines', 'Штраф', db.fines]].forEach(([k, label, list]) => list.forEach(x => {
+    if (hit([empName(x.employeeId), x.note].join(' '), [x.amount])) res.push({ d: x.date, tab: 'day', p: x.pointId, t: esc(empName(x.employeeId)), s: label + ' · ' + pn(x.pointId) + (x.note ? ' · ' + esc(x.note) : ''), v: money(x.amount) });
+  }));
+  db.registers.forEach(r => { if (hit(r.note, [r.register, r.check]))
+    res.push({ d: r.date, tab: 'day', p: r.pointId, t: r.note ? '📝 ' + esc(r.note) : 'Касса', s: 'Касса · ' + pn(r.pointId), v: money(num(r.register)) }); });
+  res.sort((a, b) => b.d.localeCompare(a.d));
+  if (!res.length) return '<p class="sub">Ничего не найдено</p>';
+  return `<p class="sub" style="margin-bottom:4px">Найдено: ${res.length}${res.length > 50 ? ' (показаны последние 50)' : ''}</p>` +
+    res.slice(0, 50).map(r => `<button type="button" class="item" data-act="srchGo" data-tab="${r.tab}" data-date="${r.d}" data-point="${r.p || ''}"><span>${r.t}<span class="sub">${fmtShort(r.d)}.${r.d.slice(2, 4)} · ${r.s}</span></span><span class="num">${esc(r.v)}</span></button>`).join('');
+}
+
+/* ---------- Напоминания ---------- */
+function remSheet(r) {
+  const isNew = !r;
+  r = r || { date: today(), repeat: 'none' };
+  openSheet({
+    title: isNew ? 'Новое напоминание' : 'Напоминание',
+    fields: [
+      { name: 'text', label: 'О чём напомнить', value: r.text, placeholder: 'Оплатить интернет' },
+      { name: 'date', label: 'Когда (с этого дня оно появится на вкладке «День»)', type: 'date', value: r.date },
+      { name: 'repeat', label: 'Повторять', type: 'select', options: [{ v: 'none', t: 'Один раз' }, { v: 'weekly', t: 'Каждую неделю' }, { v: 'monthly', t: 'Каждый месяц' }], value: r.repeat || 'none' },
+      { type: 'note', label: 'Напоминание видно, когда вы открываете приложение. Чтобы телефон напомнил сам, нажмите 📅 рядом с напоминанием в «Ещё».' },
+    ],
+    onSave: v => {
+      if (!v.text) { toast('Введите текст'); return false; }
+      if (!v.date) { toast('Выберите дату'); return false; }
+      Object.assign(r, { text: v.text, date: v.date, repeat: v.repeat, day: +v.date.slice(8), done: false });
+      if (isNew) { r.id = uid(); db.reminders.push(r); }
+      stamp(r); toast('Сохранено');
+    },
+    onDelete: isNew ? null : () => removeRec('reminders', r),
+    deleteConfirm: 'Удалить напоминание?',
+  });
+}
+function remindersCard() {
+  const list = db.reminders.filter(r => !r.done).sort((a, b) => a.date.localeCompare(b.date));
+  const rep = { weekly: 'каждую неделю', monthly: 'каждый месяц' };
+  return `<section class="card"><h2>Напоминания <span class="badge">${list.length}</span></h2>
+    ${list.map(r => `<div class="remrow"><button class="item" data-act="editRem" data-id="${r.id}"><span>${esc(r.text)}<span class="sub">${fmtShort(r.date)}${rep[r.repeat] ? ' · ' + rep[r.repeat] : ''}</span></span></button>
+      <button class="iconbtn" data-act="remCal" data-id="${r.id}" aria-label="В календарь">📅</button></div>`).join('') || '<p class="sub">Например: оплатить интернет, пересчитать склад, выдать зарплату</p>'}
+    <button class="primary wide" style="margin-top:10px" data-act="addRem">+ Добавить напоминание</button></section>`;
+}
+
+/* ---------- Внешний вид (хранится на этом телефоне) ---------- */
+const STYLEKEY = VIEWER ? 'kassa.view.style' : 'kassa.style';
+let styleSet = { theme: 'auto', accent: 'default', size: 'normal' };
+try { Object.assign(styleSet, JSON.parse(localStorage.getItem(STYLEKEY)) || {}); } catch (e) {}
+function applyStyle() {
+  document.documentElement.dataset.theme = styleSet.theme;
+  document.body.dataset.accent = styleSet.accent;
+  document.body.dataset.size = styleSet.size;
+}
+function setStyle(k, v) {
+  styleSet[k] = v;
+  try { localStorage.setItem(STYLEKEY, JSON.stringify(styleSet)); } catch (e) {}
+  applyStyle();
+}
+function styleCard() {
+  const seg = (k, list) => `<div class="seg">${list.map(([v, t]) => `<button class="${styleSet[k] === v ? 'on' : ''}" data-act="setStyle" data-k="${k}" data-v="${v}">${t}</button>`).join('')}</div>`;
+  return `<section class="card"><h2>Внешний вид</h2>
+    <p class="sub">Тема</p>${seg('theme', [['auto', 'Как на телефоне'], ['light', 'Светлая'], ['dark', 'Тёмная']])}
+    <p class="sub" style="margin-top:10px">Цвет кнопок</p>${seg('accent', [['default', 'Обычный'], ['green', 'Зелёный'], ['blue', 'Синий'], ['orange', 'Оранжевый'], ['purple', 'Фиолетовый']])}
+    <p class="sub" style="margin-top:10px">Размер текста</p>${seg('size', [['normal', 'Обычный'], ['large', 'Крупный']])}
+    <p class="sub" style="margin-top:8px">Настройка действует только на этом телефоне.</p></section>`;
+}
+applyStyle();
 
 function empSheet(e) {
   const isNew = !e;
@@ -1531,6 +1661,93 @@ const actions = {
       },
     });
   },
+  copyFood: t => {
+    const from = t.dataset.from, pid = ui.pointId;
+    if (db.food.some(f => f.date === ui.date && f.pointId === pid)) { toast('За этот день уже есть записи'); return; }
+    const src = db.food.filter(f => f.date === from && f.pointId === pid);
+    src.forEach(f => db.food.push(stamp({ id: uid(), date: ui.date, pointId: pid, employeeId: f.employeeId, amount: f.amount, note: f.note || '' })));
+    save(); render(); toast('Скопировано: ' + src.length + '. Проверьте суммы');
+  },
+  copyCash: t => {
+    const src = db.cash.filter(c => c.date === t.dataset.from && copyableExp(c));
+    if (db.cash.some(c => c.date === ui.date && copyableExp(c))) { toast('За этот день уже есть расходы'); return; }
+    src.forEach(c => db.cash.push(stamp({ id: uid(), date: ui.date, pointId: '', cash: 0, added: 0, expense: c.expense, note: c.note || '', catId: c.catId || '' })));
+    save(); render(); toast('Скопировано: ' + src.length + '. Проверьте суммы');
+  },
+  addExpense: () => openSheet({
+    title: 'Расход · ' + fmtDay(ui.date),
+    fields: [
+      { name: 'expense', label: 'Сумма расхода', type: 'number', value: '' },
+      { name: 'catId', label: 'Категория', type: 'select', options: catOpts(''), value: '' },
+      { name: 'note', label: 'Комментарий', value: '' },
+    ],
+    saveLabel: 'Добавить',
+    onSave: v => {
+      if (num(v.expense) <= 0) { toast('Введите сумму'); return false; }
+      db.cash.push(stamp({ id: uid(), date: ui.date, pointId: '', cash: 0, added: 0, expense: num(v.expense), note: v.note, catId: v.catId || '' }));
+      toast('Расход добавлен');
+    },
+  }),
+  reconcile: () => {
+    const d = ui.date, bal = balanceAt(d, cashTimeline());
+    openSheet({
+      title: 'Сверка кассы · ' + fmtDay(d),
+      fields: [
+        { type: 'note', label: 'По расчёту в кассе должно быть: ' + money(bal) + '. Пересчитайте деньги и введите, сколько лежит на самом деле.' },
+        { name: 'fact', label: 'Фактически в кассе', type: 'number', value: '' },
+      ],
+      saveLabel: 'Сверить',
+      onSave: v => {
+        if (v.fact === '') { toast('Введите сумму'); return false; }
+        const diff = num(v.fact) - bal;
+        if (Math.abs(diff) < 0.5) { toast('Всё сходится ✓'); return; }
+        const what = diff > 0 ? 'Излишек ' + money(diff) : 'Недостача ' + money(-diff);
+        if (!confirm(what + '. Записать корректировку, чтобы остаток стал ' + money(num(v.fact)) + '?')) return false;
+        db.cash.push(stamp({ id: uid(), date: d, pointId: '', cash: 0, added: diff > 0 ? diff : 0, expense: diff < 0 ? -diff : 0, note: 'Сверка кассы: ' + (diff > 0 ? 'излишек' : 'недостача'), catId: '' }));
+        toast('Корректировка записана');
+      },
+    });
+  },
+  search: () => {
+    const el = $('#sheet');
+    el.innerHTML = `<div class="backdrop" data-act="closeSheet"></div><div class="panel"><h3>Поиск</h3>
+      <input id="srchQ" type="search" placeholder="Слово, имя или сумма" autocomplete="off" aria-label="Поиск">
+      <div id="srchRes"><p class="sub">Ищет по налички, питанию, авансам, штрафам и заметкам к дню</p></div>
+      <div class="btns"><button type="button" class="ghost" data-act="closeSheet">Закрыть</button></div></div>`;
+    el.classList.add('open');
+    const q = $('#srchQ'); q.oninput = () => { $('#srchRes').innerHTML = searchHtml(q.value); };
+    setTimeout(() => q.focus(), 60);
+  },
+  srchGo: t => {
+    closeSheet(); ui.tab = t.dataset.tab; ui.date = t.dataset.date;
+    if (t.dataset.point) ui.pointId = t.dataset.point;
+    saveUi(); render(); scrollTo(0, 0);
+  },
+  addRem: () => remSheet(null),
+  editRem: t => remSheet(db.reminders.find(x => x.id === t.dataset.id)),
+  remDone: t => {
+    const r = db.reminders.find(x => x.id === t.dataset.id); if (!r) return;
+    if (r.repeat === 'weekly') { do { r.date = addDays(r.date, 7); } while (r.date <= today()); }
+    else if (r.repeat === 'monthly') {
+      const day = r.day || +r.date.slice(8);
+      do { const ym = addMonths(r.date.slice(0, 7), 1); r.date = ym + '-' + pad(Math.min(day, +monthEnd(ym).slice(8))); } while (r.date <= today());
+    } else r.done = true;
+    stamp(r); save(); render(); toast(r.done ? 'Готово' : 'Следующее: ' + fmtShort(r.date));
+  },
+  remLater: t => {
+    const r = db.reminders.find(x => x.id === t.dataset.id); if (!r) return;
+    r.date = addDays(today(), 1); stamp(r); save(); render(); toast('Напомню завтра');
+  },
+  remCal: t => {
+    const r = db.reminders.find(x => x.id === t.dataset.id); if (!r) return;
+    const ics = e => String(e).replace(/[\\;,]/g, m => '\\' + m).replace(/\n/g, ' ');
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Kassa//RU', 'BEGIN:VEVENT', 'UID:' + r.id + '@kassa',
+      'DTSTAMP:' + new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z', 'DTSTART;VALUE=DATE:' + r.date.replace(/-/g, ''),
+      ...(r.repeat === 'weekly' ? ['RRULE:FREQ=WEEKLY'] : r.repeat === 'monthly' ? ['RRULE:FREQ=MONTHLY'] : []),
+      'SUMMARY:' + ics(r.text), 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + ics(r.text), 'TRIGGER;RELATED=START:PT9H', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'];
+    shareFile(new Blob([lines.join('\r\n')], { type: 'text/calendar' }), 'napominanie.ics');
+  },
+  setStyle: t => { setStyle(t.dataset.k, t.dataset.v); render(); },
   openPhoto: t => openPhoto(t.dataset.id),
   closePhoto: () => closePhoto(),
   delPhoto: t => {
@@ -1561,7 +1778,7 @@ const actions = {
   },
 };
 // Действия, которые меняют данные — у начальника недоступны
-const EDIT_ACTS = new Set(['editFood', 'editAdv', 'editCash', 'addPoint', 'editPoint', 'addEmp', 'editEmp', 'wipe', 'export', 'delPhoto', 'paySheet', 'restore', 'exportPhotos', 'addProduct', 'editProduct', 'editStock', 'wcount', 'pcount', 'addCat', 'editCat', 'markClosed', 'editFine', 'resetPw', 'changePw', 'payRent', 'bonusSum']);
+const EDIT_ACTS = new Set(['editFood', 'editAdv', 'editCash', 'addPoint', 'editPoint', 'addEmp', 'editEmp', 'wipe', 'export', 'delPhoto', 'paySheet', 'restore', 'exportPhotos', 'addProduct', 'editProduct', 'editStock', 'wcount', 'pcount', 'addCat', 'editCat', 'markClosed', 'editFine', 'resetPw', 'changePw', 'payRent', 'bonusSum', 'copyFood', 'copyCash', 'addExpense', 'reconcile', 'addRem', 'editRem', 'remDone', 'remLater', 'remCal']);
 
 const changes = {
   point: t => { ui.pointId = t.value; saveUi(); render(); },
@@ -1667,7 +1884,9 @@ function addAmount(f, kind) {
   const who = f.elements.who.value, amount = num(f.elements.amount.value);
   if (!who) { toast('Добавьте сотрудников во вкладке «Ещё»'); return; }
   if (amount <= 0) { toast('Введите сумму'); f.elements.amount.focus(); return; }
-  (kind === 'food' ? db.food : db.advances).push(stamp({ id: uid(), date: ui.date, pointId: ui.pointId, employeeId: who, amount }));
+  const rec = { id: uid(), date: ui.date, pointId: ui.pointId, employeeId: who, amount };
+  if (kind === 'food' && f.elements.note && f.elements.note.value.trim()) rec.note = f.elements.note.value.trim();
+  (kind === 'food' ? db.food : db.advances).push(stamp(rec));
   // В чеке сразу переходим к следующему человеку — удобно делить чек по списку
   const sel = f.elements.who;
   const next = kind === 'food' && sel.selectedIndex < sel.options.length - 1 ? sel.options[sel.selectedIndex + 1].value : who;
@@ -1687,6 +1906,7 @@ document.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset.change && changes[t.dataset.change]) changes[t.dataset.change](t);
   else if (t.dataset.reg && !VIEWER) saveReg(t);
+  else if (t.name === 'who' && t.form && t.form.dataset.form === 'food') { const n = t.form.elements.note; if (n) n.hidden = t.value !== BOSS; }
 });
 document.addEventListener('submit', e => {
   const f = e.target.closest('[data-form]');
@@ -1700,10 +1920,13 @@ function saveReg(t) {
   const pid = ui.pointId, d = ui.date;
   let r = getReg(d, pid);
   if (!r) { r = { id: uid(), date: d, pointId: pid, register: '', check: '' }; db.registers.push(r); }
-  r[t.dataset.reg] = t.value.trim() === '' ? '' : num(t.value);
-  if (num(r.register)) r.closed = false; // внесли кассу — значит, не выходной
+  if (t.dataset.reg === 'note') r.note = t.value.trim();
+  else {
+    r[t.dataset.reg] = t.value.trim() === '' ? '' : num(t.value);
+    if (num(r.register)) r.closed = false; // внесли кассу — значит, не выходной
+  }
   stamp(r);
-  if (r.register === '' && r.check === '') removeRec('registers', r);
+  if (r.register === '' && r.check === '' && !r.note) removeRec('registers', r);
   save();
   $('#regSum').outerHTML = regSum(d, pid);
   $('#splitInfo').outerHTML = splitInfo(d, pid);
@@ -1867,15 +2090,14 @@ function monthSheets(m) {
     .forEach(e => {
       const ac = accrued(e, m), bn = bonusFor(e, m).amount, s = Math.round(ac.amount), f = sum(foodM.filter(r => r.employeeId === e.id), 'amount'), a = sum(advM.filter(r => r.employeeId === e.id), 'amount'), fn = sum(fineM.filter(r => r.employeeId === e.id), 'amount');
       const pd = e.paid && e.paid[m];
-      pt[0] += s; pt[1] += bn; pt[2] += f; pt[3] += a; pt[4] += fn; pt[5] += s + bn - f - a - fn; pt[6] += pd ? num(pd.amount) : 0;
+      pt[0] += s; pt[1] += bn; pt[2] += f; pt[3] += a; pt[4] += fn; pt[5] += Math.max(0, s + bn - f - a - fn); pt[6] += pd ? num(pd.amount) : 0;
       pay.rows.push([pointName(e.pointId), e.name + (e.archived ? ' (уволен)' : ''), e.position || '', ac.full, ac.days + '/' + ac.dim, s, bn || '', f, a, fn, s + bn - f - a - fn, pd ? num(pd.amount) : '', pd ? D(pd.date) : '']);
     });
   pay.bold.add(pay.rows.length); pay.rows.push(['Итого', '', '', '', '', pt[0], pt[1], pt[2], pt[3], pt[4], pt[5], pt[6]]);
   const boss = foodM.filter(f => f.employeeId === BOSS);
   if (boss.length) {
     pay.rows.push([]);
-    const bp = {}; boss.forEach(f => bp[f.pointId] = (bp[f.pointId] || 0) + num(f.amount));
-    Object.entries(bp).forEach(([p, v]) => pay.rows.push([pointName(p), BOSS_NAME, 'в зарплату не входит', '', '', '', '', v]));
+    [...boss].sort((a, b) => a.date.localeCompare(b.date)).forEach(f => pay.rows.push([pointName(f.pointId), BOSS_NAME + (f.note ? ': ' + f.note : ''), 'в зарплату не входит · ' + fmtShort(f.date), '', '', '', '', num(f.amount)]));
   }
 
   // Расходы по категориям
