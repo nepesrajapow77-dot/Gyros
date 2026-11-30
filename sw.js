@@ -1,7 +1,7 @@
 // Офлайн-кэш: сначала сеть, без сети — сохранённая копия.
 // Кэшируем только файлы приложения и библиотеку Firebase, запросы к облаку не трогаем.
-const CACHE = 'kassa-v15';
-const FILES = ['./', './index.html', './boss.html', './app.css?v=15', './app.js?v=15', './sync.js?v=15', './firebase-config.js?v=15',
+const CACHE = 'kassa-v16';
+const FILES = ['./', './index.html', './boss.html', './app.css?v=16', './app.js?v=16', './sync.js?v=16', './firebase-config.js?v=16',
   './manifest.webmanifest', './boss.webmanifest', './icon.svg', './icon-boss.svg', './icon-180.png', './icon-boss-180.png'];
 
 self.addEventListener('install', e => {

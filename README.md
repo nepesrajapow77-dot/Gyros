@@ -37,7 +37,7 @@
 | --- | --- |
 | `points` | `name`, `rent` (аренда в месяц), `rentDay` (день оплаты), `rentSince` (с какого месяца напоминать) |
 | `employees` | `name`, `position`, `pointId`, `salary` (текущий оклад), `salaryHist` (`[{from:'YYYY-MM', amount}]`, оклад с месяца; `'2000-01'` = «всегда до этого»), `hired`, `fired` (даты, необязательно), `archived` (уволен), `paid` (`{'YYYY-MM': {amount, date, fromCash}}` — отметка о выдаче зарплаты) |
-| (`employees`, процент) | `bonusPct` (% в конце месяца, 0 — нет), `bonusBase` (`point` выручка его точки / `all` выручка всех точек / `manual` сумма из `bonusSums: {'YYYY-MM': сумма}`). Считает `bonusFor(e, m)`; входит в «к выдаче», расход на зарплату в прибыли и Excel |
+| (`employees`, премия) | `bonusSums: {'YYYY-MM': сумма}` — премия за месяц, вводится вручную кнопкой «+ Премия» во вкладке «Зарплата». `bonusFor(e, m)`; входит в «к выдаче», расход на зарплату в прибыли и Excel |
 | `registers` | `date`, `pointId`, `register` (счёт кассы), `check` (чек на питание) |
 | `food` | `date`, `pointId`, `employeeId` (`'__boss'` = «Знакомые начальника»), `amount` |
 | `advances` | `date`, `pointId`, `employeeId`, `amount` |
