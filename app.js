@@ -985,7 +985,7 @@ function viewPay() {
       (hasRecs(e) || (!e.archived && workDays(e, m).days > 0)))
     .sort((a, b) => pointName(a.pointId).localeCompare(pointName(b.pointId), 'ru') || byName(a, b));
 
-  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0, tPay = 0, tDebt = 0, nDone = 0;
+  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0, tPay = 0, tDebt = 0, nDone = 0, tLeft = 0;
   let lastPoint = null;
   const cards = emps.map(e => {
     const fl = foodM.filter(f => f.employeeId === e.id), al = advM.filter(a => a.employeeId === e.id), nl = fineM.filter(x => x.employeeId === e.id);
@@ -994,6 +994,7 @@ function viewPay() {
     const paid = e.paid && e.paid[m];
     tS += s; tF += f; tA += a; tN += fn; tB += bn.amount; if (paid) tP += num(paid.amount);
     if (pay > 0) tPay += pay; else tDebt -= pay;
+    if (!paid && pay > 0) tLeft += pay; // «Осталось выдать» — только тем, кому выдачу ещё не отметили
     const hist = [...fl.map(x => ({ d: x.date, t: 'Питание', v: x.amount })), ...al.map(x => ({ d: x.date, t: 'Аванс', v: x.amount })), ...nl.map(x => ({ d: x.date, t: 'Штраф' + (x.note ? ': ' + x.note : ''), v: x.amount }))]
       .sort((p, q) => p.d.localeCompare(q.d));
     const head = pf === 'all' && lastPoint !== e.pointId ? `<div class="group">${esc(pointName(e.pointId))}</div>` : '';
@@ -1044,7 +1045,7 @@ function viewPay() {
       ${tN ? `<div class="stat"><small>Штрафы</small><b>${money(tN)}</b></div>` : ""}
       <div class="stat"><small>Всего к выдаче</small><b>${money(tPay)}</b></div>
       <div class="stat"><small>Уже выдано</small><b>${money(tP)}</b></div>
-      <div class="stat"><small>Осталось выдать</small><b>${money(Math.max(0, tPay - tP))}</b></div>
+      <div class="stat"><small>Осталось выдать</small><b>${money(tLeft)}</b></div>
       ${tDebt ? `<div class="stat"><small>Должны кафе</small><b class="neg">${money(tDebt)}</b></div>` : ''}
       <div class="stat"><small>Выдано сотрудникам</small><b>${nDone} из ${emps.length}</b></div>
     </div>

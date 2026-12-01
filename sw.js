@@ -3,11 +3,11 @@
 // Библиотека Firebase (gstatic) лежит в отдельном кэше LIB: он НЕ стирается при обновлении версии,
 // поэтому после первой загрузки приложению не нужен доступ к серверам Google (VPN) для запуска.
 // Запросы к самому облаку (Firestore, вход) не трогаем.
-const CACHE = 'kassa-v26';
+const CACHE = 'kassa-v27';
 const LIB = 'kassa-lib-10.12.2'; // менять только вместе с версией SDK в sync.js
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const LIB_FILES = ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map(f => SDK + f);
-const FILES = ['./', './index.html', './boss.html', './app.css?v=26', './app.js?v=26', './sync.js?v=26', './firebase-config.js?v=26',
+const FILES = ['./', './index.html', './boss.html', './app.css?v=27', './app.js?v=27', './sync.js?v=27', './firebase-config.js?v=27',
   './manifest.webmanifest', './boss.webmanifest', './icon.svg', './icon-boss.svg', './icon-180.png', './icon-boss-180.png'];
 const NET_WAIT = 3000;
 
