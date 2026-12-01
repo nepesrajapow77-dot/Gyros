@@ -951,11 +951,12 @@ function viewPay() {
       (hasRecs(e) || (!e.archived && workDays(e, m).days > 0)))
     .sort((a, b) => pointName(a.pointId).localeCompare(pointName(b.pointId), 'ru') || byName(a, b));
 
-  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0, tPay = 0, tDebt = 0;
+  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0, tPay = 0, tDebt = 0, nDone = 0;
   let lastPoint = null;
   const cards = emps.map(e => {
     const fl = foodM.filter(f => f.employeeId === e.id), al = advM.filter(a => a.employeeId === e.id), nl = fineM.filter(x => x.employeeId === e.id);
     const ac = accrued(e, m), bn = bonusFor(e, m), s = Math.round(ac.amount), f = sum(fl, 'amount'), a = sum(al, 'amount'), fn = sum(nl, 'amount'), pay = s + bn.amount - f - a - fn;
+    if ((e.paid && e.paid[m]) || (s > 0 && pay <= 0)) nDone++; // выдано или аванс с питанием покрыли зарплату
     const paid = e.paid && e.paid[m];
     tS += s; tF += f; tA += a; tN += fn; tB += bn.amount; if (paid) tP += num(paid.amount);
     if (pay > 0) tPay += pay; else tDebt -= pay;
@@ -1010,7 +1011,7 @@ function viewPay() {
       <div class="stat"><small>Уже выдано</small><b>${money(tP)}</b></div>
       <div class="stat"><small>Осталось выдать</small><b>${money(Math.max(0, tPay - tP))}</b></div>
       ${tDebt ? `<div class="stat"><small>Должны кафе</small><b class="neg">${money(tDebt)}</b></div>` : ''}
-      <div class="stat"><small>Выдано сотрудникам</small><b>${emps.filter(e => e.paid && e.paid[m]).length} из ${emps.length}</b></div>
+      <div class="stat"><small>Выдано сотрудникам</small><b>${nDone} из ${emps.length}</b></div>
     </div>
     <button class="wide" style="margin-top:10px" data-act="exportXlsx" data-month="${m}">📊 Скачать Excel за ${fmtMonth(m).toLowerCase()}</button></section>` +
     (cards || `<section class="card empty"><p>Нет сотрудников. Добавьте их во вкладке «Ещё».</p></section>`) + guestCard + bossCard;
