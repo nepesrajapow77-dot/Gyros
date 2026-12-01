@@ -983,14 +983,15 @@ function viewPay() {
     tPay += pay; tDebt += pc.debtOut;
     const closed = !paid && pay === 0 && pc.base < 0;                 // минус месяца — переносится долгом
     const allToDebt = !paid && pay === 0 && pc.base > 0 && pc.deduct > 0; // вся зарплата ушла в погашение долга
-    if (paid || closed || allToDebt) nPaid++;
+    const zero = !paid && pay === 0 && pc.base === 0 && ac.days > 0;      // аванс и питание ровно закрыли зарплату
+    if (paid || closed || allToDebt || zero) nPaid++;
     const hist = [...fl.map(x => ({ d: x.date, t: 'Питание', v: x.amount })), ...al.map(x => ({ d: x.date, t: 'Аванс', v: x.amount })), ...nl.map(x => ({ d: x.date, t: 'Штраф' + (x.note ? ': ' + x.note : ''), v: x.amount }))]
       .sort((p, q) => p.d.localeCompare(q.d));
     const head = pf === 'all' && lastPoint !== e.pointId ? `<div class="group">${esc(pointName(e.pointId))}</div>` : '';
     lastPoint = e.pointId;
     return head + `<details class="card"><summary>
         <span><b>${esc(e.name)}</b>${e.archived ? ' <span class="badge warn">уволен</span>' : ''}<span class="sub">${esc(e.position || '')}</span></span>
-        <span class="topay">${paid ? `<small class="paidlbl">✓ выдано</small><b>${money(paid.amount)}</b>` : closed ? `<small class="neg">минус ${money(pc.newDebt)} → в долг</small><b>0</b>` : allToDebt ? `<small>всё в погашение долга</small><b>0</b>` : `<small>к выдаче</small><b>${money(pay)}</b>`}</span></summary>
+        <span class="topay">${paid ? `<small class="paidlbl">✓ выдано</small><b>${money(paid.amount)}</b>` : closed ? `<small class="neg">минус ${money(pc.newDebt)} → в долг</small><b>0</b>` : allToDebt ? `<small>всё в погашение долга</small><b>0</b>` : zero ? `<small class="paidlbl">✓ закрыто авансом и питанием</small><b>0</b>` : `<small>к выдаче</small><b>${money(pay)}</b>`}</span></summary>
       <div class="kv">
         <div class="stat"><small>Зарплата</small><b>${money(s)}</b></div>
         ${bn.amount ? `<div class="stat"><small>Премия</small><b>${money(bn.amount)}</b></div>` : ''}
@@ -1026,7 +1027,7 @@ function viewPay() {
       <div class="stat"><small>Уже выдано</small><b>${money(tP)}</b></div>
       <div class="stat"><small>Осталось выдать</small><b>${money(Math.max(0, tPay - tP))}</b></div>
       ${tDebt ? `<div class="stat"><small>Должны кафе</small><b class="neg">${money(tDebt)}</b></div>` : ''}
-      <div class="stat"><small>Выдано сотрудникам</small><b>${nPaid} из ${emps.length}</b></div>
+      <div class="stat"><small>Рассчитано сотрудников</small><b>${nPaid} из ${emps.length}</b></div>
     </div>
     <button class="wide" style="margin-top:10px" data-act="exportXlsx" data-month="${m}">📊 Скачать Excel за ${fmtMonth(m).toLowerCase()}</button></section>` +
     (cards || `<section class="card empty"><p>Нет сотрудников. Добавьте их во вкладке «Ещё».</p></section>`) + bossCard;
