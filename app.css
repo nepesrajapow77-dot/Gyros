@@ -57,6 +57,7 @@ button{cursor:pointer;border:0;border-radius:10px;min-height:44px;padding:0 14px
 .status.warn{background:var(--warn-bg);color:var(--warn)}
 .status.bad{background:var(--bad-bg);color:var(--bad)}
 .status.muted{background:var(--bg)}
+.linkbtn{background:none;border:0;padding:0 0 0 6px;margin:0;width:auto;min-height:0;color:var(--accent);text-decoration:underline;font:inherit;font-weight:600;cursor:pointer}
 .badge{font-size:12px;border-radius:99px;padding:2px 8px;text-transform:none;letter-spacing:0}
 .badge.ok{background:var(--ok-bg);color:var(--ok)}.badge.warn{background:var(--warn-bg);color:var(--warn)}.badge.bad{background:var(--bad-bg);color:var(--bad)}
 .total{margin-top:10px;font-size:15px;color:var(--muted)}
