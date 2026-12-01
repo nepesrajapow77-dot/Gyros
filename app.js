@@ -991,7 +991,7 @@ function viewPay() {
     lastPoint = e.pointId;
     return head + `<details class="card"><summary>
         <span><b>${esc(e.name)}</b>${e.archived ? ' <span class="badge warn">уволен</span>' : ''}<span class="sub">${esc(e.position || '')}</span></span>
-        <span class="topay">${paid ? `<small class="paidlbl">✓ выдано</small><b>${money(paid.amount)}</b>` : closed ? `<small class="neg">минус ${money(pc.newDebt)} → в долг</small><b>0</b>` : allToDebt ? `<small>всё в погашение долга</small><b>0</b>` : zero ? `<small class="paidlbl">✓ закрыто авансом и питанием</small><b>0</b>` : `<small>к выдаче</small><b>${money(pay)}</b>`}</span></summary>
+        <span class="topay">${paid ? `<small class="paidlbl">✓ выдано</small><b>${money(paid.amount)}</b>` : closed ? `<small>к выдаче · долг</small><b class="neg">−${money(pc.debtOut)}</b>` : allToDebt ? `<small>всё в погашение долга</small><b class="${pc.debtOut ? 'neg' : ''}">${pc.debtOut ? '−' + money(pc.debtOut) : '0'}</b>` : zero ? `<small class="paidlbl">✓ закрыто авансом и питанием</small><b>0</b>` : `<small>к выдаче</small><b>${money(pay)}</b>`}</span></summary>
       <div class="kv">
         <div class="stat"><small>Зарплата</small><b>${money(s)}</b></div>
         ${bn.amount ? `<div class="stat"><small>Премия</small><b>${money(bn.amount)}</b></div>` : ''}
