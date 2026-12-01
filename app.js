@@ -163,22 +163,26 @@ function bonusFor(e, m) {
 // Расчёт сотрудника за месяц с переносом долга.
 // base = оклад + премия − питание − аванс − штраф. Если base < 0 — это новый долг, он переносится на следующий месяц.
 // Долг прошлых месяцев удерживается из base: по умолчанию весь сразу, либо сколько указано в e.debtPlan['YYYY-MM'].
+// Долги считаются только с этого месяца (раньше функции не было, старые месяцы закрыты по-старому)
+const DEBT_FROM = '2026-11';
 function payCalc(e, m) {
   const inEmp = (list, mm) => sum(list.filter(x => x.employeeId === e.id && x.date.startsWith(mm)), 'amount');
-  const dates = [...db.food, ...db.advances, ...db.fines].filter(x => x.employeeId === e.id).map(x => x.date.slice(0, 7)).concat(Object.keys(e.paid || {}));
-  let start = dates.sort()[0] || m;
-  if (start > m) start = m;
-  const floor = addMonths(m, -36); if (start < floor) start = floor;
+  const baseOf = mm => Math.round(accrued(e, mm).amount) + bonusFor(e, mm).amount - inEmp(db.food, mm) - inEmp(db.advances, mm) - inEmp(db.fines, mm);
   let debt = 0, res = null;
+  const start = m < DEBT_FROM ? m : DEBT_FROM;
   for (let mm = start; mm <= m; mm = addMonths(mm, 1)) {
-    const base = Math.round(accrued(e, mm).amount) + bonusFor(e, mm).amount - inEmp(db.food, mm) - inEmp(db.advances, mm) - inEmp(db.fines, mm);
-    let deduct = 0, out;
-    if (base < 0) out = debt - base;
-    else {
-      const plan = e.debtPlan && e.debtPlan[mm] != null ? num(e.debtPlan[mm]) : debt;
-      deduct = Math.max(0, Math.min(plan, debt, base)); out = debt - deduct;
-    }
-    if (mm === m) res = { base, debtIn: debt, deduct, newDebt: base < 0 ? -base : 0, debtOut: out, payable: base < 0 ? 0 : base - deduct };
+    const base = baseOf(mm), paid = e.paid && e.paid[mm];
+    const plan = e.debtPlan && e.debtPlan[mm] != null ? num(e.debtPlan[mm]) : debt;
+    const planned = base < 0 ? 0 : Math.max(0, Math.min(plan, debt, base)); // сколько долга удержать по плану
+    let out, deduct;
+    if (mm < DEBT_FROM) { out = 0; deduct = 0; }                              // месяц до функции — без долгов
+    else if (paid) {
+      // Месяц закрыт отметкой «Выдано»: долг = старый долг + выдано − заработано (не меньше нуля)
+      out = Math.max(0, debt + num(paid.amount) - base);
+      deduct = base < 0 ? 0 : Math.max(0, Math.min(debt, base - num(paid.amount)));
+    } else if (base < 0) { out = debt - base; deduct = 0; }
+    else { deduct = planned; out = debt - deduct; }
+    if (mm === m) res = { base, debtIn: debt, deduct, newDebt: base < 0 ? -base : 0, debtOut: out, payable: base < 0 ? 0 : base - planned };
     debt = out;
   }
   return res;
@@ -969,22 +973,24 @@ function viewPay() {
       (hasRecs(e) || (!e.archived && workDays(e, m).days > 0)))
     .sort((a, b) => pointName(a.pointId).localeCompare(pointName(b.pointId), 'ru') || byName(a, b));
 
-  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0, tPay = 0, tDebt = 0, nPay = 0, nPaid = 0;
+  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0, tPay = 0, tDebt = 0, nPaid = 0;
   let lastPoint = null;
   const cards = emps.map(e => {
     const fl = foodM.filter(f => f.employeeId === e.id), al = advM.filter(a => a.employeeId === e.id), nl = fineM.filter(x => x.employeeId === e.id);
     const ac = accrued(e, m), bn = bonusFor(e, m), s = Math.round(ac.amount), f = sum(fl, 'amount'), a = sum(al, 'amount'), fn = sum(nl, 'amount'), pc = payCalc(e, m), pay = pc.payable;
     const paid = e.paid && e.paid[m];
     tS += s; tF += f; tA += a; tN += fn; tB += bn.amount; if (paid) tP += num(paid.amount);
-    tPay += pay; tDebt += pc.debtOut; if (pay > 0 || paid) nPay++;
-    const closed = !paid && pay === 0 && (pc.debtIn > 0 || pc.newDebt > 0);
+    tPay += pay; tDebt += pc.debtOut;
+    const closed = !paid && pay === 0 && pc.base < 0;                 // минус месяца — переносится долгом
+    const allToDebt = !paid && pay === 0 && pc.base > 0 && pc.deduct > 0; // вся зарплата ушла в погашение долга
+    if (paid || closed || allToDebt) nPaid++;
     const hist = [...fl.map(x => ({ d: x.date, t: 'Питание', v: x.amount })), ...al.map(x => ({ d: x.date, t: 'Аванс', v: x.amount })), ...nl.map(x => ({ d: x.date, t: 'Штраф' + (x.note ? ': ' + x.note : ''), v: x.amount }))]
       .sort((p, q) => p.d.localeCompare(q.d));
     const head = pf === 'all' && lastPoint !== e.pointId ? `<div class="group">${esc(pointName(e.pointId))}</div>` : '';
     lastPoint = e.pointId;
     return head + `<details class="card"><summary>
         <span><b>${esc(e.name)}</b>${e.archived ? ' <span class="badge warn">уволен</span>' : ''}<span class="sub">${esc(e.position || '')}</span></span>
-        <span class="topay">${paid ? `<small class="paidlbl">✓ выдано</small><b>${money(paid.amount)}</b>` : closed ? `<small class="paidlbl">✓ закрыто${pc.debtOut ? ' · долг ' + money(pc.debtOut) : ''}</small><b>0</b>` : `<small>к выдаче</small><b>${money(pay)}</b>`}</span></summary>
+        <span class="topay">${paid ? `<small class="paidlbl">✓ выдано</small><b>${money(paid.amount)}</b>` : closed ? `<small class="neg">минус ${money(pc.newDebt)} → в долг</small><b>0</b>` : allToDebt ? `<small>всё в погашение долга</small><b>0</b>` : `<small>к выдаче</small><b>${money(pay)}</b>`}</span></summary>
       <div class="kv">
         <div class="stat"><small>Зарплата</small><b>${money(s)}</b></div>
         ${bn.amount ? `<div class="stat"><small>Премия</small><b>${money(bn.amount)}</b></div>` : ''}
@@ -1020,7 +1026,7 @@ function viewPay() {
       <div class="stat"><small>Уже выдано</small><b>${money(tP)}</b></div>
       <div class="stat"><small>Осталось выдать</small><b>${money(Math.max(0, tPay - tP))}</b></div>
       ${tDebt ? `<div class="stat"><small>Должны кафе</small><b class="neg">${money(tDebt)}</b></div>` : ''}
-      <div class="stat"><small>Выдано сотрудникам</small><b>${emps.filter(e => e.paid && e.paid[m]).length} из ${nPay}</b></div>
+      <div class="stat"><small>Выдано сотрудникам</small><b>${nPaid} из ${emps.length}</b></div>
     </div>
     <button class="wide" style="margin-top:10px" data-act="exportXlsx" data-month="${m}">📊 Скачать Excel за ${fmtMonth(m).toLowerCase()}</button></section>` +
     (cards || `<section class="card empty"><p>Нет сотрудников. Добавьте их во вкладке «Ещё».</p></section>`) + bossCard;
