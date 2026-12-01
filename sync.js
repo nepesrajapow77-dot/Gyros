@@ -27,6 +27,7 @@ function lastUser() { try { return localStorage.getItem(LAST_USER); } catch (e) 
 function setLastUser(v) { try { v ? localStorage.setItem(LAST_USER, v) : localStorage.removeItem(LAST_USER); } catch (e) {} }
 
 async function start() {
+  await App.ready; // сначала данные с телефона (IndexedDB), потом облако
   try {
     [, A, F] = await Promise.all([
       import(SDK + 'firebase-app.js'),

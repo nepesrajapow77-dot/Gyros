@@ -17,7 +17,11 @@ const addDays = (s, n) => { const d = parseIso(s); d.setDate(d.getDate() + n); r
 const addMonths = (m, n) => { const [y, mm] = m.split('-').map(Number); const d = new Date(y, mm - 1 + n, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); };
 const sum = (arr, k) => arr.reduce((s, x) => s + num(x[k]), 0);
 const byName = (a, b) => a.name.localeCompare(b.name, 'ru');
-const stamp = o => (o.updatedAt = Date.now(), o);
+// Время правки: не меньше самой свежей известной записи (+1 мс). Так правка с телефона,
+// у которого часы отстают, всё равно считается новее и доходит до других телефонов через облако.
+const nextTs = () => { const t = Math.max(Date.now(), (db.sync.maxTs || 0) + 1); db.sync.maxTs = t; return t; };
+const seenTs = t => { if (t > (db.sync.maxTs || 0)) db.sync.maxTs = t; };
+const stamp = o => (o.updatedAt = nextTs(), o);
 const today = () => iso(new Date());
 
 const MONTHS = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
@@ -36,25 +40,64 @@ function normalizeDb(d) {
   if (!Array.isArray(d.deleted)) d.deleted = [];
   const now = Date.now();
   COLS.forEach(c => { if (!Array.isArray(d[c])) d[c] = []; d[c].forEach(r => { if (!r.updatedAt) r.updatedAt = now; }); });
+  if (!d.sync.maxTs) { // самое свежее время среди записей (для nextTs)
+    let mx = 0;
+    COLS.forEach(c => d[c].forEach(r => { if (r.updatedAt > mx) mx = r.updatedAt; }));
+    d.deleted.forEach(t => { if (t.updatedAt > mx) mx = t.updatedAt; });
+    d.sync.maxTs = mx;
+  }
   d.version = 2;
   return d;
 }
+// Хранение данных на телефоне: главная копия — IndexedDB (места много, сотни МБ),
+// плюс копия в localStorage (около 5 МБ), пока она туда помещается — из неё приложение открывается мгновенно.
+// При открытии берём более свежую из двух копий (поле savedAt).
+const KV = (() => {
+  let op;
+  const open = () => op || (op = new Promise((res, rej) => {
+    const r = indexedDB.open(VIEWER ? 'kassa-view-data' : 'kassa-data', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const run = (mode, fn) => open().then(d => new Promise((res, rej) => {
+    const t = d.transaction('kv', mode); const req = fn(t.objectStore('kv'));
+    t.oncomplete = () => res(req ? req.result : undefined); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+  }));
+  return { get: k => run('readonly', s => s.get(k)), put: (k, v) => run('readwrite', s => s.put(v, k)) };
+})();
+let lsLoaded = false; // данные при открытии нашлись в localStorage
 function loadDb() {
-  try { const r = localStorage.getItem(KEY); if (r) return normalizeDb(JSON.parse(r)); } catch (e) {}
+  try { const r = localStorage.getItem(KEY); if (r) { const d = normalizeDb(JSON.parse(r)); lsLoaded = true; return d; } } catch (e) {}
   return emptyDb();
 }
 let db = loadDb();
+let lsFull = false;   // localStorage переполнен — живём только на IndexedDB
+let kvLoaded = false; // копия из IndexedDB уже прочитана (до этого в IndexedDB не пишем, чтобы не затереть её)
 function save(fromCloud) {
-  try { localStorage.setItem(KEY, JSON.stringify(db)); }
-  catch (e) { toast('Ошибка: не удалось сохранить!'); }
+  db.savedAt = Date.now();
+  const s = JSON.stringify(db);
+  let lsOk = false;
+  if (!lsFull) {
+    try { localStorage.setItem(KEY, s); lsOk = true; }
+    catch (e) { lsFull = true; try { localStorage.removeItem(KEY); } catch (e2) {} } // старую копию убираем, чтобы не открылась устаревшая
+  }
+  if (kvLoaded) KV.put(KEY, s).catch(() => { if (!lsOk) toast('Ошибка: не удалось сохранить!'); });
+  else if (!lsOk) toast('Ошибка: не удалось сохранить!');
   if (!fromCloud && !VIEWER && window.Sync) window.Sync.schedulePush();
 }
+// Догружаем копию из IndexedDB; облако (sync.js) ждёт этого, прежде чем начать работу
+const dbReady = KV.get(KEY).then(s => {
+  const d = s ? JSON.parse(s) : null;
+  if (d && (!lsLoaded || (d.savedAt || 0) > (db.savedAt || 0))) { db = normalizeDb(d); render(); }
+  kvLoaded = true;
+  KV.put(KEY, JSON.stringify(db)).catch(() => {}); // выравниваем копию в IndexedDB с выбранной
+}).catch(() => { kvLoaded = true; });
 // Удаление записи с пометкой, чтобы удаление дошло и до облака
 // Копия записи (rec) хранится 30 дней — из неё работает «Корзина».
 function removeRec(col, rec) {
   db[col] = db[col].filter(x => x !== rec);
   const snap = Object.assign({}, rec); delete snap.syncedAt;
-  db.deleted.push({ col, id: rec.id, updatedAt: Date.now(), rec: snap });
+  db.deleted.push({ col, id: rec.id, updatedAt: nextTs(), rec: snap });
 }
 // Вернуть запись из корзины (вместе с фото, если это запись налички)
 function restoreRec(t) {
@@ -71,6 +114,7 @@ const MONTH_MS = 30 * 864e5;
 function applyRemote(col, docs) {
   let changed = false;
   docs.forEach(d => {
+    seenTs(d.updatedAt || 0);
     const list = db[col];
     const i = list.findIndex(x => x.id === d.id);
     const local = i >= 0 ? list[i] : null;
@@ -91,6 +135,7 @@ let syncState = { enabled: !!window.FIREBASE_CONFIG, checking: !!window.FIREBASE
 window.App = {
   VIEWER, COLS,
   get db() { return db; },
+  ready: null, // заполняется ниже, когда данные из IndexedDB загружены
   applyRemote(col, docs) { const ch = applyRemote(col, docs); if (ch) { save(true); safeRender(); } return ch; },
   saveSyncMeta() { save(true); },
   setSync(s) { Object.assign(syncState, s); safeRender(); },
@@ -100,6 +145,7 @@ window.App = {
   photoSynced: p => PDB.put(Object.assign({}, p, { synced: true })),
   toast: m => toast(m),
 };
+window.App.ready = dbReady;
 
 let ui = { tab: 'day', pointId: '', payPoint: 'all', date: today(), month: today().slice(0, 7), foodWho: '', advWho: '' };
 try { Object.assign(ui, JSON.parse(localStorage.getItem(UIKEY)) || {}); } catch (e) {}
@@ -289,7 +335,8 @@ function splitInfo(d, pid) {
   else { cls = 'bad'; txt = 'Разделено больше чека на <b>' + money(-left) + '</b>'; }
   return `<div id="splitInfo" class="status ${cls}">${check || split ? `Чек ${money(check)} · разделено ${money(split)}<br>` : ''}${txt}</div>`;
 }
-const guestPay = (gid, m) => db.cash.find(c => c.guestId === gid && c.guestFor === m);
+// Оплаты гостя за месяц: может быть несколько (гость платит частями)
+const guestPays = (gid, m) => db.cash.filter(c => c.guestId === gid && c.guestFor === m).sort((a, b) => a.date.localeCompare(b.date));
 function peopleOpts(pid, withBoss, includeId) {
   const l = pointEmps(pid).map(e => ({ v: e.id, t: e.name }));
   if (withBoss) {
@@ -307,22 +354,11 @@ function cashLine(c) {
   return parts.join(' · ') || '0';
 }
 
-// Ближайший прошлый день (до 14 дней назад), в котором по точке есть записи — для кнопки «Как вчера»
-function lastDayWith(list, d, pid) {
-  for (let i = 1; i <= 14; i++) { const p = addDays(d, -i); if (list.some(x => x.date === p && x.pointId === pid)) return p; }
-  return '';
-}
-const copyableExp = c => num(c.expense) > 0 && !c.stockId && !c.rentFor;
-function lastCashDay(d) {
-  for (let i = 1; i <= 14; i++) { const p = addDays(d, -i); if (db.cash.some(c => c.date === p && copyableExp(c))) return p; }
-  return '';
-}
 // Блок «Наличка за этот день» на вкладке «День»
 function dayCashCard(d, t) {
   const x = t.days[d], bal = balanceAt(d, t);
   const exps = db.cash.filter(c => c.date === d && num(c.expense) > 0);
   const inc = x ? x.cash + x.added : 0, adv = x ? x.advance : 0, exp = x ? x.expense : 0;
-  const prev = !VIEWER && !db.cash.some(c => c.date === d && copyableExp(c)) ? lastCashDay(d) : '';
   return `<section class="card"><h2>Наличка за этот день <span class="muted" style="text-transform:none;letter-spacing:0">общая на все точки</span></h2>
     <div class="big" style="margin-top:0"><span class="muted">Остаток на конец дня</span><b class="${bal < 0 ? 'neg' : ''}">${money(bal)}</b></div>
     <div class="stats" style="margin-top:10px">
@@ -331,8 +367,7 @@ function dayCashCard(d, t) {
       <div class="stat"><small>Авансы (из налички)</small><b>${money(adv)}</b></div>
     </div>
     ${exps.map(c => `<button class="item" ${VIEWER ? '' : `data-act="editCash" data-id="${c.id}"`}><span>${esc(c.note || catName(c.catId) || 'Расход')}${c.note && catName(c.catId) ? `<span class="sub">${esc(catName(c.catId))}</span>` : ''}</span><span class="num">− ${money(c.expense)}</span></button>`).join('')}
-    ${VIEWER ? '' : `<div class="grid2" style="margin-top:10px"><button class="primary" data-act="addExpense">+ Расход</button><button class="sec" data-act="reconcile">Сверить кассу</button></div>
-      ${prev ? `<button class="sec wide" style="margin-top:8px" data-act="copyCash" data-from="${prev}">📋 Расходы как ${prev === addDays(d, -1) ? 'вчера' : 'в ' + fmtShort(prev)} (${db.cash.filter(c => c.date === prev && copyableExp(c)).length})</button>` : ''}`}
+    ${VIEWER ? '' : `<div class="grid2" style="margin-top:10px"><button class="primary" data-act="addExpense">+ Расход</button><button class="sec" data-act="reconcile">Сверить кассу</button></div>`}
     <button class="item linkcard" style="margin-top:6px" data-act="tab" data-tab="cash"><span>Вся наличка и итоги месяца</span><span class="num">›</span></button>
   </section>`;
 }
@@ -361,7 +396,6 @@ function viewDay() {
   const t = cashTimeline();
 
   const foodSel = foodPeople.some(o => o.v === ui.foodWho) ? ui.foodWho : foodPeople[0]?.v;
-  const prevFood = !VIEWER && !foods.length ? lastDayWith(db.food, d, pid) : '';
   return `${backupBanner()}${missingBanner()}${reminderBanner()}${reg && reg.closed ? '<p class="status muted">Отмечено как выходной. Внесите кассу, если точка работала.</p>' : ''}
   <section class="card"><h2>Касса</h2>
     ${VIEWER ? `<div class="stats">
@@ -377,7 +411,7 @@ function viewDay() {
 
   <section class="card"><h2>Чек — кто ел <span class="badge">${foods.length}</span></h2>
     ${foods.map(f => `<button class="item" data-act="editFood" data-id="${f.id}"><span>${esc(empName(f.employeeId))}${f.note ? `<span class="sub">${esc(f.note)}</span>` : ''}</span><span class="num">${money(f.amount)}</span></button>`).join('')}
-    ${VIEWER ? (foods.length ? '' : '<p class="sub">Никого</p>') : `${prevFood ? `<button class="sec wide" style="margin-top:8px" data-act="copyFood" data-from="${prevFood}">📋 Как ${prevFood === addDays(d, -1) ? 'вчера' : 'в ' + fmtShort(prevFood)} (${db.food.filter(f => f.date === prevFood && f.pointId === pid).length} чел.)</button>` : ''}<form class="stack" data-form="food" style="margin-top:10px">
+    ${VIEWER ? (foods.length ? '' : '<p class="sub">Никого</p>') : `<form class="stack" data-form="food" style="margin-top:10px">
       <div class="quick" style="margin-top:0">
         <select name="who" aria-label="Кто">${opts(foodPeople, foodSel)}</select>
         <input name="amount" inputmode="decimal" placeholder="Сумма" aria-label="Сумма" autocomplete="off">
@@ -988,16 +1022,17 @@ function viewPay() {
     <p class="sub" style="margin-top:6px">В зарплату не входит</p></section>` : '';
 
   // Гости в долг: питание гостей за месяц и отметка об оплате (запись в наличке с guestId/guestFor)
-  const gList = guests(true).map(g => ({ g, recs: foodM.filter(f => f.employeeId === g.id && (pf === 'all' || f.pointId === pf)).sort((a, b) => a.date.localeCompare(b.date)), pay: guestPay(g.id, m) }))
-    .filter(x => x.recs.length || x.pay);
+  const gList = guests(true).map(g => ({ g, recs: foodM.filter(f => f.employeeId === g.id && (pf === 'all' || f.pointId === pf)).sort((a, b) => a.date.localeCompare(b.date)), pays: guestPays(g.id, m) }))
+    .filter(x => x.recs.length || x.pays.length);
   const gTotal = gList.reduce((a, x) => a + sum(x.recs, 'amount'), 0);
-  const gLeft = gList.reduce((a, x) => a + Math.max(0, sum(x.recs, 'amount') - (x.pay ? num(x.pay.added) : 0)), 0);
+  const gLeft = gList.reduce((a, x) => a + Math.max(0, sum(x.recs, 'amount') - sum(x.pays, 'added')), 0);
   const guestCard = gList.length ? `<section class="card"><h2>Гости в долг <span class="num">${money(gTotal)}</span></h2>
-    ${gList.map(({ g, recs, pay }) => { const s = sum(recs, 'amount'), paidAmt = pay ? num(pay.added) : 0;
-      return `<div class="item"><span><b>${esc(g.name)}</b><span class="sub">${pay ? `<span style="color:var(--ok)">✓ оплачено ${money(paidAmt)} · ${fmtShort(pay.date)}</span>${paidAmt < s ? ` · осталось ${money(s - paidAmt)}` : ''}` : 'не оплачено'}</span></span>
+    ${gList.map(({ g, recs, pays }) => { const s = sum(recs, 'amount'), paidAmt = sum(pays, 'added'), left = s - paidAmt;
+      return `<div class="item"><span><b>${esc(g.name)}</b><span class="sub">${pays.length ? `<span style="color:var(--ok)">✓ оплачено ${money(paidAmt)}</span>${left > 0.5 ? ` · осталось ${money(left)}` : ''}` : 'не оплачено'}</span></span>
         <span class="num">${money(s)}</span></div>
+      ${pays.map(p => `<button class="item" ${VIEWER ? '' : `data-act="guestPaySheet" data-id="${g.id}" data-pay="${p.id}"`}><span class="sub" style="color:var(--ok)">✓ оплата · ${fmtShort(p.date)}</span><span class="num">${money(p.added)}</span></button>`).join('')}
       <details class="pdetail"><summary>Записи (${recs.length})</summary>${recs.map(f => `<div class="hist"><div><span>${fmtShort(f.date)} · ${esc(pointName(f.pointId))}</span><span class="num">${money(f.amount)}</span></div></div>`).join('')}</details>
-      ${VIEWER ? '' : `<button class="wide ${pay ? '' : 'primary'}" style="margin:4px 0 10px" data-act="guestPaySheet" data-id="${g.id}">${pay ? 'Изменить оплату' : 'Оплатил'}</button>`}`; }).join('')}
+      ${VIEWER ? '' : `<button class="wide ${left > 0.5 ? 'primary' : ''}" style="margin:4px 0 10px" data-act="guestPaySheet" data-id="${g.id}">${pays.length ? '+ Ещё оплата' : 'Оплатил'}</button>`}`; }).join('')}
     <p class="sub" style="margin-top:6px">Осталось получить с гостей: <b>${money(gLeft)}</b>. Оплата попадает в общую наличку как приход.</p></section>` : '';
 
   return `<section class="card"><h2>Расчёт с сотрудниками за ${fmtMonth(m).toLowerCase()}</h2>
@@ -1698,14 +1733,16 @@ const actions = {
   editGuest: t => guestSheet(emp(t.dataset.id)),
   guestPaySheet: t => {
     const g = emp(t.dataset.id); if (!g) return;
-    const m = ui.month, cur = guestPay(g.id, m);
+    const m = ui.month, pays = guestPays(g.id, m);
+    const cur = t.dataset.pay ? pays.find(p => p.id === t.dataset.pay) : null; // правка одной оплаты или новая
     const owed = sum(db.food.filter(f => f.employeeId === g.id && f.date.startsWith(m)), 'amount');
+    const paidOther = sum(pays.filter(p => p !== cur), 'added'), left = Math.max(0, owed - paidOther);
     const defDate = today().startsWith(m) ? today() : (today() > m ? addDays(addMonths(m, 1) + '-01', -1) : m + '-01');
     openSheet({
       title: 'Оплата долга · ' + g.name + ' · ' + fmtMonth(m).toLowerCase(),
       fields: [
-        { type: 'note', label: 'Долг за месяц: ' + money(owed) + '. Сумма попадёт в общую наличку как приход.' },
-        { name: 'amount', label: 'Оплатил', type: 'number', value: cur ? cur.added : owed },
+        { type: 'note', label: 'Долг за месяц: ' + money(owed) + (paidOther ? '. Уже оплачено: ' + money(paidOther) + ', осталось: ' + money(left) : '') + '. Сумма попадёт в общую наличку как приход.' },
+        { name: 'amount', label: 'Оплатил', type: 'number', value: cur ? cur.added : (left || '') },
         { name: 'date', label: 'Дата оплаты', type: 'date', value: cur ? cur.date : defDate },
       ],
       saveLabel: 'Сохранить оплату',
@@ -1737,19 +1774,6 @@ const actions = {
         stamp(e); toast('Сохранено');
       },
     });
-  },
-  copyFood: t => {
-    const from = t.dataset.from, pid = ui.pointId;
-    if (db.food.some(f => f.date === ui.date && f.pointId === pid)) { toast('За этот день уже есть записи'); return; }
-    const src = db.food.filter(f => f.date === from && f.pointId === pid);
-    src.forEach(f => db.food.push(stamp({ id: uid(), date: ui.date, pointId: pid, employeeId: f.employeeId, amount: f.amount, note: f.note || '' })));
-    save(); render(); toast('Скопировано: ' + src.length + '. Проверьте суммы');
-  },
-  copyCash: t => {
-    const src = db.cash.filter(c => c.date === t.dataset.from && copyableExp(c));
-    if (db.cash.some(c => c.date === ui.date && copyableExp(c))) { toast('За этот день уже есть расходы'); return; }
-    src.forEach(c => db.cash.push(stamp({ id: uid(), date: ui.date, pointId: '', cash: 0, added: 0, expense: c.expense, note: c.note || '', catId: c.catId || '' })));
-    save(); render(); toast('Скопировано: ' + src.length + '. Проверьте суммы');
   },
   addExpense: () => openSheet({
     title: 'Расход · ' + fmtDay(ui.date),
@@ -1855,7 +1879,7 @@ const actions = {
   },
 };
 // Действия, которые меняют данные — у начальника недоступны
-const EDIT_ACTS = new Set(['editFood', 'editAdv', 'editCash', 'addPoint', 'editPoint', 'addEmp', 'editEmp', 'wipe', 'export', 'delPhoto', 'paySheet', 'restore', 'exportPhotos', 'addProduct', 'editProduct', 'editStock', 'wcount', 'pcount', 'addCat', 'editCat', 'markClosed', 'editFine', 'resetPw', 'changePw', 'payRent', 'bonusSum', 'addGuest', 'editGuest', 'guestPaySheet', 'copyFood', 'copyCash', 'addExpense', 'reconcile', 'addRem', 'editRem', 'remDone', 'remLater', 'remCal']);
+const EDIT_ACTS = new Set(['editFood', 'editAdv', 'editCash', 'addPoint', 'editPoint', 'addEmp', 'editEmp', 'wipe', 'export', 'delPhoto', 'paySheet', 'restore', 'exportPhotos', 'addProduct', 'editProduct', 'editStock', 'wcount', 'pcount', 'addCat', 'editCat', 'markClosed', 'editFine', 'resetPw', 'changePw', 'payRent', 'bonusSum', 'addGuest', 'editGuest', 'guestPaySheet', 'addExpense', 'reconcile', 'addRem', 'editRem', 'remDone', 'remLater', 'remCal']);
 
 const changes = {
   point: t => { ui.pointId = t.value; saveUi(); render(); },
@@ -2177,10 +2201,10 @@ function monthSheets(m) {
     [...boss].sort((a, b) => a.date.localeCompare(b.date)).forEach(f => pay.rows.push([pointName(f.pointId), BOSS_NAME + (f.note ? ': ' + f.note : ''), 'в зарплату не входит · ' + fmtShort(f.date), '', '', '', '', num(f.amount)]));
   }
   // Гости в долг: сумма за месяц и оплата
-  const gRows = guests(true).map(g => ({ g, s: sum(foodM.filter(f => f.employeeId === g.id), 'amount'), p: guestPay(g.id, m) })).filter(x => x.s || x.p);
+  const gRows = guests(true).map(g => ({ g, s: sum(foodM.filter(f => f.employeeId === g.id), 'amount'), p: guestPays(g.id, m) })).filter(x => x.s || x.p.length);
   if (gRows.length) {
     pay.rows.push([]);
-    gRows.forEach(({ g, s, p }) => pay.rows.push([g.pointId ? pointName(g.pointId) : 'все точки', 'Гость: ' + g.name, p ? 'в долг · оплачено ' + fmtShort(p.date) : 'в долг · не оплачено', '', '', '', '', s, '', '', '', p ? num(p.added) : '']));
+    gRows.forEach(({ g, s, p }) => pay.rows.push([g.pointId ? pointName(g.pointId) : 'все точки', 'Гость: ' + g.name, p.length ? 'в долг · оплачено ' + p.map(x => fmtShort(x.date)).join(', ') : 'в долг · не оплачено', '', '', '', '', s, '', '', '', p.length ? sum(p, 'added') : '']));
   }
 
   // Расходы по категориям
