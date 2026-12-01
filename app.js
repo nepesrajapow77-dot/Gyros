@@ -109,8 +109,9 @@ function saveUi() { try { localStorage.setItem(UIKEY, JSON.stringify({ tab: ui.t
 const point = id => db.points.find(p => p.id === id);
 const pointName = id => point(id)?.name || '(точка удалена)';
 const emp = id => db.employees.find(e => e.id === id);
-const empName = id => id === BOSS ? BOSS_NAME : (emp(id)?.name || '(удалён)');
-const pointEmps = (pid, withArchived) => db.employees.filter(e => e.pointId === pid && (withArchived || !e.archived)).sort(byName);
+const empName = id => id === BOSS ? BOSS_NAME : (emp(id) ? (emp(id).guest ? 'Гость: ' : '') + emp(id).name : '(удалён)');
+const pointEmps = (pid, withArchived) => db.employees.filter(e => !e.guest && e.pointId === pid && (withArchived || !e.archived)).sort(byName);
+const guests = withArchived => db.employees.filter(e => e.guest && (withArchived || !e.archived)).sort(byName);
 const getReg = (d, pid) => db.registers.find(r => r.date === d && r.pointId === pid);
 const sortedPoints = () => [...db.points].sort(byName);
 
@@ -288,9 +289,13 @@ function splitInfo(d, pid) {
   else { cls = 'bad'; txt = 'Разделено больше чека на <b>' + money(-left) + '</b>'; }
   return `<div id="splitInfo" class="status ${cls}">${check || split ? `Чек ${money(check)} · разделено ${money(split)}<br>` : ''}${txt}</div>`;
 }
+const guestPay = (gid, m) => db.cash.find(c => c.guestId === gid && c.guestFor === m);
 function peopleOpts(pid, withBoss, includeId) {
   const l = pointEmps(pid).map(e => ({ v: e.id, t: e.name }));
-  if (withBoss) l.push({ v: BOSS, t: BOSS_NAME });
+  if (withBoss) {
+    l.push({ v: BOSS, t: BOSS_NAME });
+    guests().filter(g => !g.pointId || g.pointId === pid).forEach(g => l.push({ v: g.id, t: 'Гость: ' + g.name }));
+  }
   if (includeId && !l.some(o => o.v === includeId)) l.unshift({ v: includeId, t: empName(includeId) });
   return l;
 }
@@ -575,8 +580,8 @@ function deltaHtml(a, b) {
 
 // Сотрудники, которым начисляется зарплата за месяц (как во вкладке «Зарплата»)
 function payrollEmps(m) {
-  return db.employees.filter(e => db.food.some(f => f.employeeId === e.id && f.date.startsWith(m)) ||
-    db.advances.some(a => a.employeeId === e.id && a.date.startsWith(m)) || db.fines.some(x => x.employeeId === e.id && x.date.startsWith(m)) || (e.paid && e.paid[m]) || (!e.archived && workDays(e, m).days > 0));
+  return db.employees.filter(e => !e.guest && (db.food.some(f => f.employeeId === e.id && f.date.startsWith(m)) ||
+    db.advances.some(a => a.employeeId === e.id && a.date.startsWith(m)) || db.fines.some(x => x.employeeId === e.id && x.date.startsWith(m)) || (e.paid && e.paid[m]) || (!e.archived && workDays(e, m).days > 0)));
 }
 // Прибыль за месяц. В текущем месяце зарплата — пропорционально прошедшим дням.
 function profitMonth(m) {
@@ -942,7 +947,7 @@ function viewPay() {
   const inM = x => x.date.startsWith(m);
   const foodM = db.food.filter(inM), advM = db.advances.filter(inM), fineM = db.fines.filter(inM);
   const hasRecs = e => foodM.some(f => f.employeeId === e.id) || advM.some(a => a.employeeId === e.id) || fineM.some(x => x.employeeId === e.id) || (e.paid && e.paid[m]);
-  const emps = db.employees.filter(e => (pf === 'all' || e.pointId === pf) &&
+  const emps = db.employees.filter(e => !e.guest && (pf === 'all' || e.pointId === pf) &&
       (hasRecs(e) || (!e.archived && workDays(e, m).days > 0)))
     .sort((a, b) => pointName(a.pointId).localeCompare(pointName(b.pointId), 'ru') || byName(a, b));
 
@@ -981,6 +986,19 @@ function viewPay() {
     ${[...boss].sort((a, b) => a.date.localeCompare(b.date)).map(f => `<div class="item"><span>${fmtShort(f.date)} · ${esc(pointName(f.pointId))}${f.note ? `<span class="sub">${esc(f.note)}</span>` : ''}</span><span class="num">${money(f.amount)}</span></div>`).join('')}
     <p class="sub" style="margin-top:6px">В зарплату не входит</p></section>` : '';
 
+  // Гости в долг: питание гостей за месяц и отметка об оплате (запись в наличке с guestId/guestFor)
+  const gList = guests(true).map(g => ({ g, recs: foodM.filter(f => f.employeeId === g.id && (pf === 'all' || f.pointId === pf)).sort((a, b) => a.date.localeCompare(b.date)), pay: guestPay(g.id, m) }))
+    .filter(x => x.recs.length || x.pay);
+  const gTotal = gList.reduce((a, x) => a + sum(x.recs, 'amount'), 0);
+  const gLeft = gList.reduce((a, x) => a + Math.max(0, sum(x.recs, 'amount') - (x.pay ? num(x.pay.added) : 0)), 0);
+  const guestCard = gList.length ? `<section class="card"><h2>Гости в долг <span class="num">${money(gTotal)}</span></h2>
+    ${gList.map(({ g, recs, pay }) => { const s = sum(recs, 'amount'), paidAmt = pay ? num(pay.added) : 0;
+      return `<div class="item"><span><b>${esc(g.name)}</b><span class="sub">${pay ? `<span style="color:var(--ok)">✓ оплачено ${money(paidAmt)} · ${fmtShort(pay.date)}</span>${paidAmt < s ? ` · осталось ${money(s - paidAmt)}` : ''}` : 'не оплачено'}</span></span>
+        <span class="num">${money(s)}</span></div>
+      <details class="pdetail"><summary>Записи (${recs.length})</summary>${recs.map(f => `<div class="hist"><div><span>${fmtShort(f.date)} · ${esc(pointName(f.pointId))}</span><span class="num">${money(f.amount)}</span></div></div>`).join('')}</details>
+      ${VIEWER ? '' : `<button class="wide ${pay ? '' : 'primary'}" style="margin:4px 0 10px" data-act="guestPaySheet" data-id="${g.id}">${pay ? 'Изменить оплату' : 'Оплатил'}</button>`}`; }).join('')}
+    <p class="sub" style="margin-top:6px">Осталось получить с гостей: <b>${money(gLeft)}</b>. Оплата попадает в общую наличку как приход.</p></section>` : '';
+
   return `<section class="card"><h2>Расчёт с сотрудниками за ${fmtMonth(m).toLowerCase()}</h2>
     <div class="stats">
       <div class="stat"><small>Зарплаты</small><b>${money(tS)}</b></div>
@@ -995,7 +1013,7 @@ function viewPay() {
       <div class="stat"><small>Выдано сотрудникам</small><b>${emps.filter(e => e.paid && e.paid[m]).length} из ${emps.length}</b></div>
     </div>
     <button class="wide" style="margin-top:10px" data-act="exportXlsx" data-month="${m}">📊 Скачать Excel за ${fmtMonth(m).toLowerCase()}</button></section>` +
-    (cards || `<section class="card empty"><p>Нет сотрудников. Добавьте их во вкладке «Ещё».</p></section>`) + bossCard;
+    (cards || `<section class="card empty"><p>Нет сотрудников. Добавьте их во вкладке «Ещё».</p></section>`) + bossCard + guestCard;
 }
 
 /* ---------- Настройки ---------- */
@@ -1035,6 +1053,7 @@ function viewMore() {
     ${pts.length ? '<button class="primary wide" style="margin-top:10px" data-act="addEmp">+ Добавить сотрудника</button>' : ''}
   </section>
 
+  ${guestsCard()}
   ${catsCard()}
   ${xlsCard()}
   <section class="card"><h2>Резервная копия</h2>
@@ -1455,6 +1474,37 @@ function styleCard() {
 }
 applyStyle();
 
+/* ---------- Гости в долг ---------- */
+function guestSheet(g) {
+  const isNew = !g;
+  g = g || { guest: true, pointId: ui.pointId || '' };
+  const used = !isNew && db.food.some(f => f.employeeId === g.id);
+  openSheet({
+    title: isNew ? 'Новый гость' : 'Гость',
+    fields: [
+      { name: 'name', label: 'Имя', value: g.name },
+      { name: 'pointId', label: 'Где ест', type: 'select', options: [{ v: '', t: 'Все точки' }, ...sortedPoints().map(p => ({ v: p.id, t: p.name }))], value: g.pointId || '' },
+      ...(isNew ? [] : [{ name: 'archived', label: 'Больше не ест в долг (скрыть, история останется)', type: 'check', value: g.archived }]),
+      ...(used ? [{ type: 'note', label: 'У гостя есть записи, поэтому его нельзя удалить — можно скрыть.' }] : []),
+    ],
+    onSave: v => {
+      if (!v.name) { toast('Введите имя'); return false; }
+      Object.assign(g, { name: v.name, pointId: v.pointId || '', archived: !!v.archived, guest: true, salary: 0 });
+      if (isNew) { g.id = uid(); db.employees.push(g); }
+      stamp(g); toast('Сохранено');
+    },
+    onDelete: isNew || used ? null : () => removeRec('employees', g),
+    deleteConfirm: 'Удалить гостя?',
+  });
+}
+function guestsCard() {
+  const list = guests(true);
+  return `<section class="card"><h2>Гости в долг <span class="badge">${list.filter(g => !g.archived).length}</span></h2>
+    ${list.map(g => `<button class="item" data-act="editGuest" data-id="${g.id}"><span>${esc(g.name)}${g.archived ? ' <span class="badge warn">скрыт</span>' : ''}</span><span class="sub">${g.pointId ? esc(pointName(g.pointId)) : 'все точки'}</span></button>`).join('')
+      || '<p class="sub">Гости, которые едят в долг и платят в конце месяца. Их отмечают в «Чек — кто ел».</p>'}
+    <button class="primary wide" style="margin-top:10px" data-act="addGuest">+ Добавить гостя</button></section>`;
+}
+
 function empSheet(e) {
   const isNew = !e;
   e = e || { pointId: ui.pointId || sortedPoints()[0]?.id };
@@ -1643,6 +1693,32 @@ const actions = {
       deleteConfirm: 'Отменить отметку о выдаче?',
     });
   },
+  addGuest: () => guestSheet(null),
+  editGuest: t => guestSheet(emp(t.dataset.id)),
+  guestPaySheet: t => {
+    const g = emp(t.dataset.id); if (!g) return;
+    const m = ui.month, cur = guestPay(g.id, m);
+    const owed = sum(db.food.filter(f => f.employeeId === g.id && f.date.startsWith(m)), 'amount');
+    const defDate = today().startsWith(m) ? today() : (today() > m ? addDays(addMonths(m, 1) + '-01', -1) : m + '-01');
+    openSheet({
+      title: 'Оплата долга · ' + g.name + ' · ' + fmtMonth(m).toLowerCase(),
+      fields: [
+        { type: 'note', label: 'Долг за месяц: ' + money(owed) + '. Сумма попадёт в общую наличку как приход.' },
+        { name: 'amount', label: 'Оплатил', type: 'number', value: cur ? cur.added : owed },
+        { name: 'date', label: 'Дата оплаты', type: 'date', value: cur ? cur.date : defDate },
+      ],
+      saveLabel: 'Сохранить оплату',
+      onSave: v => {
+        if (num(v.amount) <= 0) { toast('Введите сумму'); return false; }
+        const c = cur || { id: uid(), pointId: '', cash: 0, expense: 0, catId: '', guestId: g.id, guestFor: m };
+        Object.assign(c, { added: num(v.amount), date: v.date || defDate, note: 'Оплата долга: ' + g.name + ' за ' + fmtMonth(m).toLowerCase() });
+        if (!cur) db.cash.push(c);
+        stamp(c); toast('Оплата записана');
+      },
+      onDelete: cur ? () => removeRec('cash', cur) : null,
+      deleteConfirm: 'Отменить оплату? Запись уйдёт и из налички.',
+    });
+  },
   bonusSum: t => {
     const e = emp(t.dataset.id); if (!e) return;
     const m = ui.month;
@@ -1778,7 +1854,7 @@ const actions = {
   },
 };
 // Действия, которые меняют данные — у начальника недоступны
-const EDIT_ACTS = new Set(['editFood', 'editAdv', 'editCash', 'addPoint', 'editPoint', 'addEmp', 'editEmp', 'wipe', 'export', 'delPhoto', 'paySheet', 'restore', 'exportPhotos', 'addProduct', 'editProduct', 'editStock', 'wcount', 'pcount', 'addCat', 'editCat', 'markClosed', 'editFine', 'resetPw', 'changePw', 'payRent', 'bonusSum', 'copyFood', 'copyCash', 'addExpense', 'reconcile', 'addRem', 'editRem', 'remDone', 'remLater', 'remCal']);
+const EDIT_ACTS = new Set(['editFood', 'editAdv', 'editCash', 'addPoint', 'editPoint', 'addEmp', 'editEmp', 'wipe', 'export', 'delPhoto', 'paySheet', 'restore', 'exportPhotos', 'addProduct', 'editProduct', 'editStock', 'wcount', 'pcount', 'addCat', 'editCat', 'markClosed', 'editFine', 'resetPw', 'changePw', 'payRent', 'bonusSum', 'addGuest', 'editGuest', 'guestPaySheet', 'copyFood', 'copyCash', 'addExpense', 'reconcile', 'addRem', 'editRem', 'remDone', 'remLater', 'remCal']);
 
 const changes = {
   point: t => { ui.pointId = t.value; saveUi(); render(); },
@@ -2085,7 +2161,7 @@ function monthSheets(m) {
   const pay = { name: 'Зарплата', cols: [18, 20, 16, 11, 9, 12, 12, 11, 11, 11, 12, 12, 12], bold: new Set(),
     rows: [['Точка', 'Сотрудник', 'Должность', 'Оклад', 'Дней', 'Начислено', 'Премия', 'Питание', 'Аванс', 'Штраф', 'К выдаче', 'Выдано', 'Дата выдачи']] };
   const pt = [0, 0, 0, 0, 0, 0, 0];
-  db.employees.filter(e => foodM.some(f => f.employeeId === e.id) || advM.some(a => a.employeeId === e.id) || fineM.some(x => x.employeeId === e.id) || (e.paid && e.paid[m]) || (!e.archived && workDays(e, m).days > 0))
+  db.employees.filter(e => !e.guest && (foodM.some(f => f.employeeId === e.id) || advM.some(a => a.employeeId === e.id) || fineM.some(x => x.employeeId === e.id) || (e.paid && e.paid[m]) || (!e.archived && workDays(e, m).days > 0)))
     .sort((a, b) => pointName(a.pointId).localeCompare(pointName(b.pointId), 'ru') || byName(a, b))
     .forEach(e => {
       const ac = accrued(e, m), bn = bonusFor(e, m).amount, s = Math.round(ac.amount), f = sum(foodM.filter(r => r.employeeId === e.id), 'amount'), a = sum(advM.filter(r => r.employeeId === e.id), 'amount'), fn = sum(fineM.filter(r => r.employeeId === e.id), 'amount');
@@ -2098,6 +2174,12 @@ function monthSheets(m) {
   if (boss.length) {
     pay.rows.push([]);
     [...boss].sort((a, b) => a.date.localeCompare(b.date)).forEach(f => pay.rows.push([pointName(f.pointId), BOSS_NAME + (f.note ? ': ' + f.note : ''), 'в зарплату не входит · ' + fmtShort(f.date), '', '', '', '', num(f.amount)]));
+  }
+  // Гости в долг: сумма за месяц и оплата
+  const gRows = guests(true).map(g => ({ g, s: sum(foodM.filter(f => f.employeeId === g.id), 'amount'), p: guestPay(g.id, m) })).filter(x => x.s || x.p);
+  if (gRows.length) {
+    pay.rows.push([]);
+    gRows.forEach(({ g, s, p }) => pay.rows.push([g.pointId ? pointName(g.pointId) : 'все точки', 'Гость: ' + g.name, p ? 'в долг · оплачено ' + fmtShort(p.date) : 'в долг · не оплачено', '', '', '', '', s, '', '', '', p ? num(p.added) : '']));
   }
 
   // Расходы по категориям
