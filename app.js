@@ -213,13 +213,19 @@ function bonusFor(e, m) {
 const carryOut = (e, m) => num((e.carry || {})[m]);
 const carryIn = (e, m) => carryOut(e, addMonths(m, -1));
 const monName = m => MONTHS[+m.slice(5) - 1].toLowerCase();
+// Пропуски (v29): e.absent = ['YYYY-MM-DD', ...] — дни, когда не пришёл; e.workN — рабочих дней в месяц.
+// Цена дня = оклад месяца ÷ workN, вычет = цена дня × число пропусков. Нет workN — вычета нет.
+const absDates = (e, m) => (Array.isArray(e.absent) ? e.absent : []).filter(d => d.startsWith(m)).sort();
+const absPrice = (e, m) => num(e.workN) > 0 ? salaryFor(e, m) / num(e.workN) : 0;
+const absSum = (e, m) => Math.round(absPrice(e, m) * absDates(e, m).length);
 // Расчёт с сотрудником за месяц. base — до переноса долга в следующий месяц, pay — итог «к выдаче»
 function payCalc(e, m) {
   const mine = x => x.employeeId === e.id && x.date.startsWith(m);
   const ac = accrued(e, m), s = Math.round(ac.amount), bn = bonusFor(e, m).amount;
   const f = sum(db.food.filter(mine), 'amount'), a = sum(db.advances.filter(mine), 'amount'), fn = sum(db.fines.filter(mine), 'amount');
-  const cin = carryIn(e, m), cout = carryOut(e, m), base = s + bn - f - a - fn - cin;
-  return { ac, s, bn, f, a, fn, cin, cout, base, pay: base + cout };
+  const abN = absDates(e, m).length, ab = absSum(e, m);
+  const cin = carryIn(e, m), cout = carryOut(e, m), base = s + bn - f - a - fn - ab - cin;
+  return { ac, s, bn, f, a, fn, abN, ab, cin, cout, base, pay: base + cout };
 }
 function balanceAt(date, t) {
   let b = 0;
@@ -368,6 +374,20 @@ function cashLine(c) {
   return parts.join(' · ') || '0';
 }
 
+// Блок «Не пришли» на вкладке «День»: отметка пропуска сотрудника (e.absent), вычет считается в «Зарплате»
+function absentCard(d, pid, people) {
+  const list = pointEmps(pid, true).filter(e => (e.absent || []).includes(d));
+  if (VIEWER && !list.length) return '';
+  const m = d.slice(0, 7), emps = pointEmps(pid, false);
+  return `<section class="card"><h2>Не пришли <span class="badge">${list.length}</span></h2>
+    ${list.map(e => `<button class="item" ${VIEWER ? '' : `data-act="editAbs" data-id="${e.id}"`}><span>${esc(e.name)}${absPrice(e, m) ? '' : '<span class="sub">вычет не считается: не указано «Рабочих дней в месяц» (Ещё → Сотрудники)</span>'}</span><span class="num">${absPrice(e, m) ? '− ' + money(absPrice(e, m)) : ''}</span></button>`).join('')}
+    ${VIEWER ? '' : emps.length ? `<form class="quick" data-form="abs">
+      <select name="who" aria-label="Кто не пришёл">${opts(emps.map(e => ({ v: e.id, t: e.name })), ui.absWho)}</select>
+      <button class="primary" aria-label="Отметить">Не пришёл</button>
+    </form>
+    <p class="sub" style="margin-top:6px">Вычитается из зарплаты: оклад ÷ рабочих дней в месяц. Общую наличку не меняет.</p>` : '<p class="sub">У этой точки нет сотрудников.</p>'}
+  </section>`;
+}
 // Блок «Наличка за этот день» на вкладке «День»
 function dayCashCard(d, t) {
   const x = t.days[d], bal = balanceAt(d, t);
@@ -457,6 +477,8 @@ function viewDay() {
     </form>` : noPeople}
     <p class="sub" style="margin-top:6px">Вычитается из зарплаты. Общую наличку не меняет.</p>
   </section>
+
+  ${absentCard(d, pid, people)}
 
   ${dayCashCard(d, t)}
 
@@ -639,7 +661,7 @@ function profitMonth(m) {
   const C = db.registers.filter(inM).reduce((a, r) => a + num(r.check), 0);
   const F = db.food.filter(x => inM(x) && x.employeeId !== BOSS).reduce((a, x) => a + num(x.amount), 0);
   const N = db.fines.filter(inM).reduce((a, x) => a + num(x.amount), 0);
-  const S = payrollEmps(m).reduce((a, e) => a + accrued(e, m).amount * frac + bonusFor(e, m).amount, 0);
+  const S = payrollEmps(m).reduce((a, e) => a + accrued(e, m).amount * frac + bonusFor(e, m).amount - absSum(e, m), 0);
   const cats = catTotals(m), E = cats.reduce((a, x) => a + x[1], 0);
   const P = db.stock.filter(s => s.kind === 'in' && !s.fromCash && inM(s)).reduce((a, s) => a + num(s.amount), 0);
   return { R, C, F, N, S, E, P, cats, isCur, profit: R - C + F + N - S - E - P };
@@ -994,16 +1016,17 @@ function viewPay() {
   const m = ui.month, pf = ui.payPoint;
   const inM = x => x.date.startsWith(m);
   const foodM = db.food.filter(inM), advM = db.advances.filter(inM), fineM = db.fines.filter(inM);
-  const hasRecs = e => foodM.some(f => f.employeeId === e.id) || advM.some(a => a.employeeId === e.id) || fineM.some(x => x.employeeId === e.id) || (e.paid && e.paid[m]) || carryIn(e, m) || carryOut(e, m);
+  const hasRecs = e => foodM.some(f => f.employeeId === e.id) || advM.some(a => a.employeeId === e.id) || fineM.some(x => x.employeeId === e.id) || (e.paid && e.paid[m]) || carryIn(e, m) || carryOut(e, m) || absDates(e, m).length;
   const emps = db.employees.filter(e => !e.guest && (pf === 'all' || e.pointId === pf) &&
       (hasRecs(e) || (!e.archived && workDays(e, m).days > 0)))
     .sort((a, b) => pointName(a.pointId).localeCompare(pointName(b.pointId), 'ru') || byName(a, b));
 
-  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0, tPay = 0, tDebt = 0, nDone = 0, tLeft = 0;
+  let tS = 0, tF = 0, tA = 0, tP = 0, tN = 0, tB = 0, tPay = 0, tDebt = 0, nDone = 0, tLeft = 0, tAbs = 0;
   let lastPoint = null;
   const cards = emps.map(e => {
     const fl = foodM.filter(f => f.employeeId === e.id), al = advM.filter(a => a.employeeId === e.id), nl = fineM.filter(x => x.employeeId === e.id);
     const pc = payCalc(e, m), ac = pc.ac, bn = { amount: pc.bn }, s = pc.s, f = pc.f, a = pc.a, fn = pc.fn, pay = pc.pay;
+    tAbs += pc.ab;
     const prevM = addMonths(m, -1), nextM = addMonths(m, 1), moved = pc.cout && Math.abs(pay) < 0.5; // долг перенесён целиком
     if ((e.paid && e.paid[m]) || (s > 0 && pay <= 0)) nDone++; // выдано или аванс с питанием покрыли зарплату
     const paid = e.paid && e.paid[m];
@@ -1011,6 +1034,7 @@ function viewPay() {
     if (pay > 0) tPay += pay; else tDebt -= pay;
     if (!paid && pay > 0) tLeft += pay; // «Осталось выдать» — только тем, кому выдачу ещё не отметили
     const hist = [...fl.map(x => ({ d: x.date, t: 'Питание', v: x.amount })), ...al.map(x => ({ d: x.date, t: 'Аванс', v: x.amount })), ...nl.map(x => ({ d: x.date, t: 'Штраф' + (x.note ? ': ' + x.note : ''), v: x.amount })),
+      ...absDates(e, m).map(d => ({ d, t: 'Не пришёл' + (pc.ab ? '' : ' (вычет не считается)'), v: absPrice(e, m) })),
       ...(pc.cin ? [{ d: m + '-01', t: 'Долг за ' + monName(prevM), v: pc.cin }] : [])]
       .sort((p, q) => p.d.localeCompare(q.d));
     const carryHtml = (pc.cin ? `<p class="status muted">Долг за ${monName(prevM)}: ${money(pc.cin)} — перенесён в этот месяц${VIEWER ? '' : ` <button class="linkbtn" data-act="carryUndo" data-id="${e.id}" data-month="${prevM}">Отменить перенос</button>`}</p>` : '')
@@ -1027,6 +1051,7 @@ function viewPay() {
         <div class="stat"><small>Питание</small><b>${money(f)}</b></div>
         <div class="stat"><small>Аванс</small><b>${money(a)}</b></div>
         ${fn ? `<div class="stat"><small>Штраф</small><b>${money(fn)}</b></div>` : ""}
+        ${pc.abN ? `<div class="stat"><small>Пропуски: ${pc.abN} дн.</small><b>${money(pc.ab)}</b></div>` : ''}
         ${pc.cin ? `<div class="stat"><small>Долг за ${monName(prevM)}</small><b>${money(pc.cin)}</b></div>` : ''}
       </div>
       ${ac.days < ac.dim ? `<p class="sub" style="margin-top:6px">Отработано ${ac.days} из ${ac.dim} дн. · оклад ${money(ac.full)}</p>` : ''}
@@ -1064,6 +1089,7 @@ function viewPay() {
       <div class="stat"><small>Аванс</small><b>${money(tA)}</b></div>
       ${tB ? `<div class="stat"><small>Премии</small><b>${money(tB)}</b></div>` : ""}
       ${tN ? `<div class="stat"><small>Штрафы</small><b>${money(tN)}</b></div>` : ""}
+      ${tAbs ? `<div class="stat"><small>Пропуски</small><b>${money(tAbs)}</b></div>` : ""}
       <div class="stat"><small>Всего к выдаче</small><b>${money(tPay)}</b></div>
       <div class="stat"><small>Уже выдано</small><b>${money(tP)}</b></div>
       <div class="stat"><small>Осталось выдать</small><b>${money(tLeft)}</b></div>
@@ -1575,6 +1601,7 @@ function empSheet(e) {
       { name: 'pointId', label: 'Точка', type: 'select', options: sortedPoints().map(p => ({ v: p.id, t: p.name })), value: e.pointId },
       { name: 'salary', label: 'Зарплата в месяц', type: 'number', value: isNew ? '' : salaryFor(e, today().slice(0, 7)) },
       ...(isNew ? [] : [{ name: 'salaryFrom', label: 'Если меняете зарплату — с какого месяца (прошлые месяцы не изменятся)', type: 'month', value: today().slice(0, 7) }]),
+      { name: 'workN', label: 'Рабочих дней в месяц (необязательно, нужно для вычета за пропуски: оклад ÷ это число = цена дня)', type: 'number', value: e.workN || '' },
       { name: 'hired', label: 'Начал работать (необязательно)', type: 'date', value: e.hired },
       ...(isNew ? [] : [
         { name: 'fired', label: 'Последний рабочий день (если уволен)', type: 'date', value: e.fired },
@@ -1598,6 +1625,8 @@ function empSheet(e) {
         }
       }
       if (v.hired && v.fired && v.fired < v.hired) { toast('Дата увольнения раньше даты начала'); return false; }
+      if (num(v.workN) < 0 || num(v.workN) > 31) { toast('Рабочих дней в месяц: от 1 до 31 (или пусто)'); return false; }
+      e.workN = num(v.workN) || 0;
       Object.assign(e, { name: v.name, position: v.position, pointId: v.pointId, hired: v.hired || '', fired: v.fired || '', archived: !!v.archived });
       e.salary = salaryFor(e, '9999-12');
       if (isNew) { e.id = uid(); db.employees.push(e); }
@@ -1760,6 +1789,12 @@ const actions = {
     e.carry = Object.assign({}, e.carry, { [m]: debt });
     stamp(e); save(); render(); toast('Долг перенесён на ' + monName(nextM));
   },
+  editAbs: t => {
+    const e = emp(t.dataset.id); if (!e) return;
+    if (!confirm(`Убрать отметку «Не пришёл» (${e.name}, ${fmtDay(ui.date)})?`)) return;
+    e.absent = (e.absent || []).filter(x => x !== ui.date);
+    stamp(e); save(); render(); toast('Отметка убрана');
+  },
   carryUndo: t => {
     const e = emp(t.dataset.id), m = t.dataset.month; if (!e || !m) return;
     if (!confirm(`Отменить перенос долга за ${monName(m)}? Минус вернётся в ${monName(m)}.`)) return;
@@ -1916,7 +1951,7 @@ const actions = {
   },
 };
 // Действия, которые меняют данные — у начальника недоступны
-const EDIT_ACTS = new Set(['editFood', 'editAdv', 'editCash', 'addPoint', 'editPoint', 'addEmp', 'editEmp', 'wipe', 'export', 'delPhoto', 'paySheet', 'restore', 'exportPhotos', 'addProduct', 'editProduct', 'editStock', 'wcount', 'pcount', 'addCat', 'editCat', 'markClosed', 'editFine', 'resetPw', 'changePw', 'payRent', 'bonusSum', 'carryDebt', 'carryUndo', 'addGuest', 'editGuest', 'guestPaySheet', 'addExpense', 'reconcile', 'addRem', 'editRem', 'remDone', 'remLater', 'remCal']);
+const EDIT_ACTS = new Set(['editFood', 'editAdv', 'editCash', 'addPoint', 'editPoint', 'addEmp', 'editEmp', 'wipe', 'export', 'delPhoto', 'paySheet', 'restore', 'exportPhotos', 'addProduct', 'editProduct', 'editStock', 'wcount', 'pcount', 'addCat', 'editCat', 'markClosed', 'editFine', 'resetPw', 'changePw', 'payRent', 'bonusSum', 'carryDebt', 'carryUndo', 'editAbs', 'addGuest', 'editGuest', 'guestPaySheet', 'addExpense', 'reconcile', 'addRem', 'editRem', 'remDone', 'remLater', 'remCal']);
 
 const changes = {
   point: t => { ui.pointId = t.value; saveUi(); render(); },
@@ -1982,6 +2017,12 @@ const forms = {
   food: f => addAmount(f, 'food'),
   adv: f => addAmount(f, 'adv'),
   fine: f => addFine(f),
+  abs: f => {
+    const e = emp(f.elements.who.value); if (!e) { toast('Выберите сотрудника'); return; }
+    if ((e.absent || []).includes(ui.date)) { toast(e.name + ': этот день уже отмечен'); return; }
+    e.absent = [...(e.absent || []), ui.date].sort(); ui.absWho = e.id;
+    stamp(e); save(); render(); toast('Не пришёл: ' + e.name);
+  },
   cash: f => {
     const v = k => num(f.elements[k].value);
     const files = pendingCashFiles; pendingCashFiles = [];
@@ -2221,18 +2262,18 @@ function monthSheets(m) {
   // Зарплата
   const foodM = db.food.filter(inM), advM = db.advances.filter(inM), fineM = db.fines.filter(inM);
   // «Перенос долга»: + долг этого месяца перенесён на следующий, − долг прошлого месяца вычтен здесь
-  const pay = { name: 'Зарплата', cols: [18, 20, 16, 11, 9, 12, 12, 11, 11, 11, 13, 12, 12, 12], bold: new Set(),
-    rows: [['Точка', 'Сотрудник', 'Должность', 'Оклад', 'Дней', 'Начислено', 'Премия', 'Питание', 'Аванс', 'Штраф', 'Перенос долга', 'К выдаче', 'Выдано', 'Дата выдачи']] };
-  const pt = [0, 0, 0, 0, 0, 0, 0, 0];
-  db.employees.filter(e => !e.guest && (foodM.some(f => f.employeeId === e.id) || advM.some(a => a.employeeId === e.id) || fineM.some(x => x.employeeId === e.id) || (e.paid && e.paid[m]) || carryIn(e, m) || carryOut(e, m) || (!e.archived && workDays(e, m).days > 0)))
+  const pay = { name: 'Зарплата', cols: [18, 20, 16, 11, 9, 12, 12, 11, 11, 11, 11, 13, 12, 12, 12], bold: new Set(),
+    rows: [['Точка', 'Сотрудник', 'Должность', 'Оклад', 'Дней', 'Начислено', 'Премия', 'Питание', 'Аванс', 'Штраф', 'Пропуски', 'Перенос долга', 'К выдаче', 'Выдано', 'Дата выдачи']] };
+  const pt = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  db.employees.filter(e => !e.guest && (foodM.some(f => f.employeeId === e.id) || advM.some(a => a.employeeId === e.id) || fineM.some(x => x.employeeId === e.id) || (e.paid && e.paid[m]) || carryIn(e, m) || carryOut(e, m) || absDates(e, m).length || (!e.archived && workDays(e, m).days > 0)))
     .sort((a, b) => pointName(a.pointId).localeCompare(pointName(b.pointId), 'ru') || byName(a, b))
     .forEach(e => {
       const pc = payCalc(e, m), ac = pc.ac, cr = pc.cout - pc.cin;
       const pd = e.paid && e.paid[m];
-      pt[0] += pc.s; pt[1] += pc.bn; pt[2] += pc.f; pt[3] += pc.a; pt[4] += pc.fn; pt[5] += cr; pt[6] += Math.max(0, pc.pay); pt[7] += pd ? num(pd.amount) : 0;
-      pay.rows.push([pointName(e.pointId), e.name + (e.archived ? ' (уволен)' : ''), e.position || '', ac.full, ac.days + '/' + ac.dim, pc.s, pc.bn || '', pc.f, pc.a, pc.fn, cr || '', pc.pay, pd ? num(pd.amount) : '', pd ? D(pd.date) : '']);
+      pt[0] += pc.s; pt[1] += pc.bn; pt[2] += pc.f; pt[3] += pc.a; pt[4] += pc.fn; pt[5] += pc.ab; pt[6] += cr; pt[7] += Math.max(0, pc.pay); pt[8] += pd ? num(pd.amount) : 0;
+      pay.rows.push([pointName(e.pointId), e.name + (e.archived ? ' (уволен)' : ''), e.position || '', ac.full, ac.days + '/' + ac.dim, pc.s, pc.bn || '', pc.f, pc.a, pc.fn, pc.ab || '', cr || '', pc.pay, pd ? num(pd.amount) : '', pd ? D(pd.date) : '']);
     });
-  pay.bold.add(pay.rows.length); pay.rows.push(['Итого', '', '', '', '', pt[0], pt[1], pt[2], pt[3], pt[4], pt[5] || '', pt[6], pt[7]]);
+  pay.bold.add(pay.rows.length); pay.rows.push(['Итого', '', '', '', '', pt[0], pt[1], pt[2], pt[3], pt[4], pt[5] || '', pt[6] || '', pt[7], pt[8]]);
   const boss = foodM.filter(f => f.employeeId === BOSS);
   if (boss.length) {
     pay.rows.push([]);
@@ -2242,7 +2283,7 @@ function monthSheets(m) {
   const gRows = guests(true).map(g => ({ g, s: sum(foodM.filter(f => f.employeeId === g.id), 'amount'), p: guestPays(g.id, m) })).filter(x => x.s || x.p.length);
   if (gRows.length) {
     pay.rows.push([]);
-    gRows.forEach(({ g, s, p }) => pay.rows.push([g.pointId ? pointName(g.pointId) : 'все точки', 'Гость: ' + g.name, p.length ? 'в долг · оплачено ' + p.map(x => fmtShort(x.date)).join(', ') : 'в долг · не оплачено', '', '', '', '', s, '', '', '', '', p.length ? sum(p, 'added') : '']));
+    gRows.forEach(({ g, s, p }) => pay.rows.push([g.pointId ? pointName(g.pointId) : 'все точки', 'Гость: ' + g.name, p.length ? 'в долг · оплачено ' + p.map(x => fmtShort(x.date)).join(', ') : 'в долг · не оплачено', '', '', '', '', s, '', '', '', '', '', p.length ? sum(p, 'added') : '']));
   }
 
   // Расходы по категориям
