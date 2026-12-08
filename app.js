@@ -167,12 +167,13 @@ function ensurePoint() {
 }
 
 /* ================= Расчёты ================= */
-// Общая наличка: по дням со всех точек. Аванс тоже выдаётся из налички.
+// Общая наличка: по дням со всех точек. Аванс тоже выдаётся из налички,
+// кроме того, что дал начальник из своих (a.fromBoss, v30) — он только вычитается из зарплаты.
 function cashTimeline() {
   const days = {};
   const g = d => days[d] || (days[d] = { cash: 0, added: 0, expense: 0, advance: 0, salary: 0, entries: [], advs: [], pays: [] });
   db.cash.forEach(c => { const x = g(c.date); x.cash += num(c.cash); x.added += num(c.added); x.expense += num(c.expense); x.entries.push(c); });
-  db.advances.forEach(a => { const x = g(a.date); x.advance += num(a.amount); x.advs.push(a); });
+  db.advances.filter(a => !a.fromBoss).forEach(a => { const x = g(a.date); x.advance += num(a.amount); x.advs.push(a); });
   // Выданная зарплата, если её выдали из налички
   db.employees.forEach(e => Object.entries(e.paid || {}).forEach(([m, p]) => {
     if (!p || !p.fromCash || !p.date) return;
@@ -457,11 +458,14 @@ function viewDay() {
   </section>
 
   <section class="card"><h2>Аванс <span class="num">${money(sum(advs, 'amount'))}</span></h2>
-    ${advs.map(a => `<button class="item" data-act="editAdv" data-id="${a.id}"><span>${esc(empName(a.employeeId))}</span><span class="num">${money(a.amount)}</span></button>`).join('')}
-    ${VIEWER ? (advs.length ? '' : '<p class="sub">Не выдавали</p>') : people.length ? `<form class="quick" data-form="adv">
-      <select name="who" aria-label="Кому">${opts(people, people.some(o => o.v === ui.advWho) ? ui.advWho : people[0]?.v)}</select>
-      <input name="amount" inputmode="decimal" placeholder="Сумма" aria-label="Сумма" autocomplete="off">
-      <button class="primary" aria-label="Добавить">+</button>
+    ${advs.map(a => `<button class="item" data-act="editAdv" data-id="${a.id}"><span>${esc(empName(a.employeeId))}${a.fromBoss ? '<span class="sub">дал начальник · не из налички</span>' : ''}</span><span class="num">${money(a.amount)}</span></button>`).join('')}
+    ${VIEWER ? (advs.length ? '' : '<p class="sub">Не выдавали</p>') : people.length ? `<form class="stack" data-form="adv" style="margin-top:10px">
+      <div class="quick" style="margin-top:0">
+        <select name="who" aria-label="Кому">${opts(people, people.some(o => o.v === ui.advWho) ? ui.advWho : people[0]?.v)}</select>
+        <input name="amount" inputmode="decimal" placeholder="Сумма" aria-label="Сумма" autocomplete="off">
+        <button class="primary" aria-label="Добавить">+</button>
+      </div>
+      <label class="chk"><input type="checkbox" name="fromBoss"><span>Дал начальник (не из налички)</span></label>
     </form>` : noPeople}
   </section>
 
@@ -494,7 +498,7 @@ function viewDay() {
 function viewCash() {
   const t = cashTimeline(), d = ui.date, m = d.slice(0, 7), issues = checkIssues();
   const dayCash = db.cash.filter(c => c.date === d);
-  const dayAdv = db.advances.filter(a => a.date === d);
+  const dayAdv = db.advances.filter(a => a.date === d && !a.fromBoss);
   const dayCard = `<section class="card"><h2>${d === today() ? 'Сегодня' : fmtDay(d)}</h2>
     ${dayCash.map(c => `<button class="item" ${VIEWER ? '' : `data-act="editCash" data-id="${c.id}"`}><span>${esc(c.note || catName(c.catId) || 'Запись')}${c.note && catName(c.catId) ? `<span class="sub">${esc(catName(c.catId))}</span>` : ''}</span><span class="num">${cashLine(c)}</span></button>` + photoGrid(cashPhotos(c.id))).join('')}
     ${dayAdv.length ? `<div class="item"><span>Аванс<span class="sub">${dayAdv.map(a => esc(empName(a.employeeId))).join(', ')}</span></span><span class="num">− ${money(sum(dayAdv, 'amount'))}</span></div>` : ''}
@@ -1033,7 +1037,7 @@ function viewPay() {
     tS += s; tF += f; tA += a; tN += fn; tB += bn.amount; if (paid) tP += num(paid.amount);
     if (pay > 0) tPay += pay; else tDebt -= pay;
     if (!paid && pay > 0) tLeft += pay; // «Осталось выдать» — только тем, кому выдачу ещё не отметили
-    const hist = [...fl.map(x => ({ d: x.date, t: 'Питание', v: x.amount })), ...al.map(x => ({ d: x.date, t: 'Аванс', v: x.amount })), ...nl.map(x => ({ d: x.date, t: 'Штраф' + (x.note ? ': ' + x.note : ''), v: x.amount })),
+    const hist = [...fl.map(x => ({ d: x.date, t: 'Питание', v: x.amount })), ...al.map(x => ({ d: x.date, t: x.fromBoss ? 'Аванс (дал начальник)' : 'Аванс', v: x.amount })), ...nl.map(x => ({ d: x.date, t: 'Штраф' + (x.note ? ': ' + x.note : ''), v: x.amount })),
       ...absDates(e, m).map(d => ({ d, t: 'Не пришёл' + (pc.ab ? '' : ' (вычет не считается)'), v: absPrice(e, m) })),
       ...(pc.cin ? [{ d: m + '-01', t: 'Долг за ' + monName(prevM), v: pc.cin }] : [])]
       .sort((p, q) => p.d.localeCompare(q.d));
@@ -1471,10 +1475,11 @@ function amountSheet(kind, rec) {
       { name: 'amount', label: 'Сумма', type: 'number', value: rec.amount },
       ...(isFood ? [{ name: 'note', label: 'Кто именно / комментарий (необязательно)', value: rec.note }] : []),
       { name: 'date', label: 'Дата', type: 'date', value: rec.date },
+      ...(isFood ? [] : [{ name: 'fromBoss', label: 'Дал начальник (не из налички)', type: 'check', value: rec.fromBoss }]),
     ],
     onSave: v => {
       if (num(v.amount) <= 0) { toast('Введите сумму'); return false; }
-      rec.employeeId = v.who; rec.amount = num(v.amount); if (v.date) rec.date = v.date; if (isFood) rec.note = v.note; stamp(rec);
+      rec.employeeId = v.who; rec.amount = num(v.amount); if (v.date) rec.date = v.date; if (isFood) rec.note = v.note; else rec.fromBoss = !!v.fromBoss; stamp(rec);
     },
     onDelete: () => removeRec(isFood ? 'food' : 'advances', rec),
   });
@@ -2065,12 +2070,13 @@ function addAmount(f, kind) {
   if (amount <= 0) { toast('Введите сумму'); f.elements.amount.focus(); return; }
   const rec = { id: uid(), date: ui.date, pointId: ui.pointId, employeeId: who, amount };
   if (kind === 'food' && f.elements.note && f.elements.note.value.trim()) rec.note = f.elements.note.value.trim();
+  if (kind === 'adv' && f.elements.fromBoss.checked) rec.fromBoss = true;
   (kind === 'food' ? db.food : db.advances).push(stamp(rec));
   // В чеке сразу переходим к следующему человеку — удобно делить чек по списку
   const sel = f.elements.who;
   const next = kind === 'food' && sel.selectedIndex < sel.options.length - 1 ? sel.options[sel.selectedIndex + 1].value : who;
   if (kind === 'food') ui.foodWho = next; else ui.advWho = who;
-  save(); render(); toast('Добавлено: ' + empName(who) + ' ' + money(amount));
+  save(); render(); toast('Добавлено: ' + empName(who) + ' ' + money(amount) + (rec.fromBoss ? ' · дал начальник' : ''));
   const inp = document.querySelector(`[data-form="${kind}"] [name=amount]`);
   if (inp) inp.focus();
 }
@@ -2238,10 +2244,15 @@ function monthSheets(m) {
     const sh = { name, cols: [12, 20, 24, 12], bold: new Set(), rows: [['Дата', 'Точка', who, 'Сумма']] };
     arr.filter(inM).sort(byDP).forEach(r => sh.rows.push([D(r.date), pointName(r.pointId), empName(r.employeeId), num(r.amount)]));
     sh.bold.add(sh.rows.length); sh.rows.push(['Итого', '', '', sum(arr.filter(inM), 'amount')]);
+    // Авансы начальника из своих денег помечаем: в листе «Наличка» их нет
+    if (arr.some(r => inM(r) && r.fromBoss)) {
+      sh.cols.push(18); sh.rows[0].push('Откуда деньги');
+      arr.filter(inM).sort(byDP).forEach((r, i) => sh.rows[i + 1].push(r.fromBoss ? 'дал начальник' : ''));
+    }
     return sh;
   };
 
-  // Наличка
+  //Наличка
   const t = cashTimeline();
   let bal = balanceAt(addDays(m + '-01', -1), t);
   const cash = { name: 'Наличка', cols: [12, 13, 13, 13, 13, 13, 34, 14], bold: new Set(),

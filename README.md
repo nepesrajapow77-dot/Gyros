@@ -47,7 +47,7 @@
 | (`employees`, премия) | `bonusSums: {'YYYY-MM': сумма}` — премия за месяц, вводится вручную кнопкой «+ Премия» во вкладке «Зарплата». `bonusFor(e, m)`; входит в «к выдаче», расход на зарплату в прибыли и Excel |
 | `registers` | `date`, `pointId`, `register` (счёт кассы), `check` (чек на питание) |
 | `food` | `date`, `pointId`, `employeeId` (`'__boss'` = «Знакомые начальника»), `amount` |
-| `advances` | `date`, `pointId`, `employeeId`, `amount` |
+| `advances` | `date`, `pointId`, `employeeId`, `amount`, `fromBoss` (v30: начальник дал из своих — наличку не меняет, из зарплаты вычитается; нет поля = из налички) |
 | `fines` | `date`, `pointId`, `employeeId`, `amount`, `note` (причина) — штраф, вычитается из зарплаты, наличку не меняет, в прибыли уменьшает расход на зарплату |
 | `cash` | `date`, `pointId` (пусто — наличка общая), `cash`, `added`, `expense`, `note` |
 | `photos` | `date`, `pointId`, `cashId` (если фото чека к записи налички) |
@@ -71,7 +71,7 @@
 
 Расчёты (в `app.js`):
 - касса точки за день = `register − check`;
-- общая наличка = нарастающий итог `cash + added − expense − advances − выданная зарплата (fromCash)` по всем точкам (`cashTimeline`);
+- общая наличка = нарастающий итог `cash + added − expense − advances (кроме fromBoss) − выданная зарплата (fromCash)` по всем точкам (`cashTimeline`);
 - начислено за месяц = оклад этого месяца (`salaryFor`) × отработанные дни / дней в месяце (`workDays`, по `hired`/`fired`);
 - к выдаче сотруднику за месяц = начислено − питание − авансы за этот месяц;
 - «Знакомые начальника» в зарплату не входят, считаются отдельно;
